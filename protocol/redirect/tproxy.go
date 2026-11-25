@@ -18,12 +18,14 @@ import (
 	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
-	"github.com/sagernet/sing/common/bufio"
 	"github.com/sagernet/sing/common/control"
 	E "github.com/sagernet/sing/common/exceptions"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/service"
+
+	"golang.org/x/net/ipv4"
+	"golang.org/x/net/ipv6"
 )
 
 func RegisterTProxy(registry *inbound.Registry) {
@@ -144,7 +146,8 @@ type tproxyPacketWriter struct {
 	destination M.Socksaddr
 	access      sync.Mutex
 	conn        *net.UDPConn
-	batchWriter N.PacketBatchWriter
+	oob         []byte
+	batchConn   tproxyBatchConn
 	closed      bool
 }
 
@@ -156,13 +159,15 @@ func (w *tproxyPacketWriter) WritePacket(buffer *buf.Buffer, destination M.Socks
 			return err
 		}
 		defer conn.Close()
-		return common.Error(conn.WriteToUDPAddrPort(buffer.Bytes(), w.source))
+		_, _, err = conn.WriteMsgUDPAddrPort(buffer.Bytes(), redir.TProxyReplySource(destination.Addr), w.source)
+		return err
 	}
-	conn, err := w.cachedConn()
+	conn, oob, err := w.cachedConn()
 	if err != nil {
 		return err
 	}
-	return common.Error(conn.WriteToUDPAddrPort(buffer.Bytes(), w.source))
+	_, _, err = conn.WriteMsgUDPAddrPort(buffer.Bytes(), oob, w.source)
+	return err
 }
 
 func (w *tproxyPacketWriter) CreatePacketBatchWriter() (N.PacketBatchWriter, bool) {
@@ -171,15 +176,23 @@ func (w *tproxyPacketWriter) CreatePacketBatchWriter() (N.PacketBatchWriter, boo
 	}
 	return &tproxyPacketBatchWriter{
 		tproxyPacketWriter: w,
-		sourceAddr:         M.SocksaddrFromNetIP(w.source),
+		sourceAddr:         net.UDPAddrFromAddrPort(w.source),
 	}, true
+}
+
+// tproxyBatchConn — общий метод ipv4.PacketConn и ipv6.PacketConn.
+type tproxyBatchConn interface {
+	WriteBatch(ms []ipv4.Message, flags int) (int, error)
 }
 
 type tproxyPacketBatchWriter struct {
 	*tproxyPacketWriter
-	sourceAddr M.Socksaddr
+	sourceAddr *net.UDPAddr
 }
 
+// Батч уходит своим sendmmsg, а не общим писателем из sing: тому некуда
+// передать IP_PKTINFO, и ответ ушёл бы с адреса-заглушки сокета, а не с
+// адреса, куда клиент слал запрос (awgm-box#21).
 func (w *tproxyPacketBatchWriter) WritePacketBatch(buffers []*buf.Buffer, destinations []M.Socksaddr) error {
 	if len(buffers) == 0 || len(buffers) != len(destinations) {
 		buf.ReleaseMulti(buffers)
@@ -196,68 +209,84 @@ func (w *tproxyPacketBatchWriter) WritePacketBatch(buffers []*buf.Buffer, destin
 			continue
 		}
 		buffers[batchCount] = buffer
-		destinations[batchCount] = w.sourceAddr
 		batchCount++
 	}
 	if batchCount == 0 {
 		return err
 	}
-	batchWriter, batchErr := w.cachedBatchWriter()
+	defer buf.ReleaseMulti(buffers[:batchCount])
+	batchConn, oob, batchErr := w.cachedBatchConn()
 	if batchErr != nil {
-		buf.ReleaseMulti(buffers[:batchCount])
 		return E.Errors(err, batchErr)
 	}
-	if batchWriter == nil {
-		for index := range batchCount {
-			err = E.Errors(err, w.WritePacket(buffers[index], w.destination))
+	messages := make([]ipv4.Message, batchCount)
+	for index := range messages {
+		messages[index] = ipv4.Message{
+			Buffers: [][]byte{buffers[index].Bytes()},
+			OOB:     oob,
+			Addr:    w.sourceAddr,
 		}
-		return err
 	}
-	return E.Errors(err, batchWriter.WritePacketBatch(buffers[:batchCount], destinations[:batchCount]))
+	for len(messages) > 0 {
+		n, writeErr := batchConn.WriteBatch(messages, 0)
+		if writeErr != nil {
+			return E.Errors(err, writeErr)
+		}
+		messages = messages[n:]
+	}
+	return err
 }
 
-func (w *tproxyPacketWriter) cachedConn() (*net.UDPConn, error) {
+func (w *tproxyPacketWriter) cachedConn() (*net.UDPConn, []byte, error) {
 	w.access.Lock()
 	defer w.access.Unlock()
 	return w.cachedConnLocked()
 }
 
-func (w *tproxyPacketWriter) cachedConnLocked() (*net.UDPConn, error) {
+func (w *tproxyPacketWriter) cachedConnLocked() (*net.UDPConn, []byte, error) {
 	if w.closed {
-		return nil, net.ErrClosed
+		return nil, nil, net.ErrClosed
 	}
 	if w.conn == nil {
 		conn, err := w.listenPacket(w.destination)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		w.conn = conn
+		w.oob = redir.TProxyReplySource(w.destination.Addr)
 	}
-	return w.conn, nil
+	return w.conn, w.oob, nil
 }
 
-func (w *tproxyPacketWriter) cachedBatchWriter() (N.PacketBatchWriter, error) {
+func (w *tproxyPacketWriter) cachedBatchConn() (tproxyBatchConn, []byte, error) {
 	w.access.Lock()
 	defer w.access.Unlock()
-	if w.batchWriter != nil {
-		return w.batchWriter, nil
-	}
-	conn, err := w.cachedConnLocked()
+	conn, oob, err := w.cachedConnLocked()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	writer, created := bufio.CreatePacketBatchWriter(bufio.NewPacketConn(conn))
-	if created {
-		w.batchWriter = writer
+	if w.batchConn == nil {
+		if w.destination.Addr.Unmap().Is4() {
+			w.batchConn = ipv4.NewPacketConn(conn)
+		} else {
+			w.batchConn = ipv6.NewPacketConn(conn)
+		}
 	}
-	return writer, nil
+	return w.batchConn, oob, nil
 }
 
+// listenPacket открывает сокет ответа за destination. Привязка — к
+// адресу-заглушке (redir.TProxyReplyBind), источник ответа задаёт
+// IP_PKTINFO из redir.TProxyReplySource при каждой записи.
 func (w *tproxyPacketWriter) listenPacket(destination M.Socksaddr) (*net.UDPConn, error) {
+	if !destination.IsIP() {
+		return nil, E.New("invalid reply source: ", destination)
+	}
 	var listenConfig net.ListenConfig
 	listenConfig.Control = control.Append(listenConfig.Control, control.ReuseAddr())
 	listenConfig.Control = control.Append(listenConfig.Control, redir.TProxyWriteBack())
-	packetConn, err := w.listener.ListenPacket(listenConfig, w.ctx, "udp", destination.String())
+	bindAddr := netip.AddrPortFrom(redir.TProxyReplyBind(destination.Addr), destination.Port)
+	packetConn, err := w.listener.ListenPacket(listenConfig, w.ctx, "udp", bindAddr.String())
 	if err != nil {
 		return nil, err
 	}
