@@ -399,7 +399,7 @@ func (c *Conn) flushChain(b []byte) error {
 		if err = c.check(); err != nil {
 			return err
 		}
-		if err = c.raw.Send(packet); err != nil {
+		if err = c.sendRaw(b, packet); err != nil {
 			return err
 		}
 		if err = c.pause(time.Duration(c.opts.Delay)); err != nil {
@@ -411,5 +411,5 @@ func (c *Conn) flushChain(b []byte) error {
 	if err = c.check(); err != nil {
 		return err
 	}
-	return writeAll(c.Conn, b)
+	return writeAll(c.Conn, b[c.queued:])
 }

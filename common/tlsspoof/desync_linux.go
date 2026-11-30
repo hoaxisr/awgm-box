@@ -22,6 +22,7 @@ type DesyncSession struct {
 	opened     bool
 	timestamps bool
 	mtu        int
+	sent       sentStream
 }
 
 func newDesyncSession(conn net.Conn) (*DesyncSession, error) {
@@ -127,6 +128,7 @@ func (d *DesyncSession) sendLocked(p DesyncPacket) error {
 		}
 		return nil
 	}
+	genuine := p // ниже TTL подставляется и настоящим сегментам
 	info, err := resolveDesyncPacketInfo(p, s.sendNext, s.receiveNext, s.timestamp, d.timestamps)
 	if err != nil {
 		return err
@@ -175,6 +177,7 @@ func (d *DesyncSession) sendLocked(p DesyncPacket) error {
 			return fmt.Errorf("desync: raw send: %w", err)
 		}
 	}
+	d.sent.mark(genuine)
 	return nil
 }
 func (d *DesyncSession) Close() error {
