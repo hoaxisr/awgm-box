@@ -57,13 +57,7 @@ type Conn struct {
 // отбрасывает.
 func (c *Conn) sendRaw(b []byte, p tlsspoof.DesyncPacket) error {
 	if c.queued == 0 && c.raw.CoversWith(b, p) {
-		// номера последовательности читаются до того, как очередь их сдвинет
-		if err := c.raw.Prepare(false); err != nil {
-			return err
-		}
-		c.repairMu.Lock()
-		queued, err := c.raw.Queue(b)
-		c.repairMu.Unlock()
+		queued, err := c.queue(b)
 		if err != nil {
 			return err
 		}
@@ -71,6 +65,21 @@ func (c *Conn) sendRaw(b []byte, p tlsspoof.DesyncPacket) error {
 	}
 	return c.raw.Send(p)
 }
+
+func (c *Conn) queue(b []byte) (int, error) {
+	// и Prepare, и Queue переводят сокет в TCP_REPAIR
+	c.repairMu.Lock()
+	defer c.repairMu.Unlock()
+	// номера последовательности читаются до того, как очередь их сдвинет
+	if err := c.raw.Prepare(false); err != nil {
+		return 0, err
+	}
+	return c.raw.Queue(b)
+}
+
+// NeedHandshakeForRead заставляет копирование перепроверить ReaderReplaceable
+// после первого чтения — иначе загрузка так и шла бы без splice.
+func (c *Conn) NeedHandshakeForRead() bool { return !c.ReaderReplaceable() }
 
 // Read повторяет чтение, попавшее в окно TCP_REPAIR: ядро отвергает его EPERM.
 func (c *Conn) Read(p []byte) (int, error) {
