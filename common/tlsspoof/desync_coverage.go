@@ -1,5 +1,9 @@
 package tlsspoof
 
+// maxQueuedFlight — потолок потока для очереди: вмещает любой ClientHello и
+// помещается в буфер отправки свежего соединения (на 4.9 — около 30 КиБ данных).
+const maxQueuedFlight = 20 << 10
+
 // sentStream копит настоящие сегменты, ушедшие raw: по ним решается, можно ли
 // отдать поток ядру без передачи (DesyncSession.Queue).
 type sentStream []DesyncPacket
@@ -24,7 +28,7 @@ func (s *sentStream) mark(p DesyncPacket) {
 // covers: каждый байт b ушёл хотя бы одним настоящим сегментом без изменений.
 // Узор seqovl до начала сегмента совпадать не обязан.
 func (s sentStream) covers(b []byte) bool {
-	if len(b) == 0 {
+	if len(b) == 0 || len(b) > maxQueuedFlight {
 		return false
 	}
 	sent := make([]bool, len(b))

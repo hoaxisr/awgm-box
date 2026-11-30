@@ -59,3 +59,17 @@ func TestSentStreamCovers(t *testing.T) {
 		t.Error("window, fragmentation and option order keep the segment valid")
 	}
 }
+
+// Поток, который может не поместиться в буфер отправки, в очередь не ставится:
+// при частичной постановке ядро отбрасывало бы подтверждения и соединение
+// стояло до срока записи.
+func TestSentStreamDoesNotQueueLargeFlights(t *testing.T) {
+	for size, want := range map[int]bool{17 << 10: true, maxQueuedFlight: true, maxQueuedFlight + 1: false} {
+		b := make([]byte, size)
+		var s sentStream
+		s.mark(DesyncPacket{Payload: b})
+		if got := s.covers(b); got != want {
+			t.Errorf("%d bytes: covers=%v want %v", size, got, want)
+		}
+	}
+}

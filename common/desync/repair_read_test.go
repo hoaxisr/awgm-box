@@ -1,10 +1,14 @@
 package desync
 
 import (
+	"context"
 	"net"
 	"os"
 	"syscall"
 	"testing"
+
+	"github.com/sagernet/sing-box/common/tlsspoof"
+	N "github.com/sagernet/sing/common/network"
 )
 
 type epermOnce struct {
@@ -33,5 +37,22 @@ func TestReadRetriesAfterRepairWindow(t *testing.T) {
 	reset := &epermOnce{err: syscall.ECONNRESET}
 	if _, err := (&Conn{Conn: reset}).Read(p); err == nil || reset.calls != 1 {
 		t.Fatalf("other errors must pass through: calls=%d err=%v", reset.calls, err)
+	}
+}
+
+// Копирование берёт сокет напрямую (splice) только после первого обмена, и
+// должно перепроверить это после первого чтения.
+func TestRawConnAsksCopyToRecheckReader(t *testing.T) {
+	pending := &Conn{raw: new(tlsspoof.DesyncSession)}
+	if !N.NeedHandshakeForReadAny(pending) || pending.ReaderReplaceable() {
+		t.Error("before the first flight reads go through Read and are rechecked")
+	}
+	done := &Conn{raw: new(tlsspoof.DesyncSession), finished: true, ctx: context.Background(), closed: make(chan struct{})}
+	if N.NeedHandshakeForReadAny(done) || !done.ReaderReplaceable() {
+		t.Error("after the first flight the socket is handed over")
+	}
+	plain := &Conn{}
+	if N.NeedHandshakeForReadAny(plain) || !plain.ReaderReplaceable() {
+		t.Error("without raw segments nothing changes")
 	}
 }
