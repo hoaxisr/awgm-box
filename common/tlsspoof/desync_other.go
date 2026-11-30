@@ -15,3 +15,9 @@ func newDesyncSession(net.Conn) (*DesyncSession, error) {
 func (*DesyncSession) Send(DesyncPacket) error { return fmt.Errorf("desync: raw TCP requires Linux") }
 func (*DesyncSession) Prepare(bool) error      { return fmt.Errorf("desync: raw TCP requires Linux") }
 func (*DesyncSession) Close() error            { return nil }
+func (*DesyncSession) CoversWith([]byte, DesyncPacket) bool {
+	return false
+}
+func (*DesyncSession) Queue([]byte) (int, error) {
+	return 0, nil
+}

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/sagernet/sing-box/common/tlsspoof"
@@ -45,6 +46,41 @@ type Conn struct {
 	firstFlightFinished bool
 	changed             chan struct{}
 	incomingTTL         int
+	queued              int        // байт потока, отданных ядру без передачи
+	repairMu            sync.Mutex // держится, пока сокет в TCP_REPAIR
+}
+
+// sendRaw отправляет сегмент первого обмена b. Перед тем, который доводит
+// настоящие сегменты до всего потока, b отдаётся ядру без передачи: иначе оно
+// отправит его повторно целиком. Именно перед — пока этот сегмент не ушёл,
+// сервер не подтвердит весь поток, а подтверждение «неотправленного» ядро
+// отбрасывает.
+func (c *Conn) sendRaw(b []byte, p tlsspoof.DesyncPacket) error {
+	if c.queued == 0 && c.raw.CoversWith(b, p) {
+		// номера последовательности читаются до того, как очередь их сдвинет
+		if err := c.raw.Prepare(false); err != nil {
+			return err
+		}
+		c.repairMu.Lock()
+		queued, err := c.raw.Queue(b)
+		c.repairMu.Unlock()
+		if err != nil {
+			return err
+		}
+		c.queued = queued
+	}
+	return c.raw.Send(p)
+}
+
+// Read повторяет чтение, попавшее в окно TCP_REPAIR: ядро отвергает его EPERM.
+func (c *Conn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n == 0 && errors.Is(err, syscall.EPERM) {
+		c.repairMu.Lock() // дождаться выхода из режима
+		c.repairMu.Unlock()
+		return c.Conn.Read(p)
+	}
+	return n, err
 }
 
 func NewConn(ctx context.Context, conn net.Conn, o option.DesyncOptions) (net.Conn, error) {
@@ -368,7 +404,7 @@ func (c *Conn) flush(transform bool) (err error) {
 					if err = c.check(); err != nil {
 						return err
 					}
-					if err = c.raw.Send(tlsspoof.DesyncPacket{Payload: b[off : off+n], Offset: off, Fragment: o.IPFrag, Window: o.WSize}); err != nil {
+					if err = c.sendRaw(b, tlsspoof.DesyncPacket{Payload: b[off : off+n], Offset: off, Fragment: o.IPFrag, Window: o.WSize}); err != nil {
 						return err
 					}
 					off += n
@@ -385,6 +421,12 @@ func (c *Conn) flush(transform bool) (err error) {
 		}
 		if err = c.raw.Close(); err != nil {
 			return err
+		}
+		if c.queued > 0 {
+			if err = c.check(); err != nil {
+				return err
+			}
+			return writeAll(c.Conn, b[c.queued:])
 		}
 	}
 	if o.Mode == "fake" || o.Mode == "oob" {
@@ -550,8 +592,10 @@ func (c *Conn) CloseWrite() error {
 	}
 	return errors.New("desync: underlying connection does not support CloseWrite")
 }
-func (c *Conn) Upstream() any           { return c.Conn }
-func (c *Conn) ReaderReplaceable() bool { return true }
+func (c *Conn) Upstream() any { return c.Conn }
+
+// ReaderReplaceable: пока raw-обмен не закончен, читать надо через Read.
+func (c *Conn) ReaderReplaceable() bool { return c.raw == nil || c.WriterReplaceable() }
 func (c *Conn) WriterReplaceable() bool {
 	// finished is set before flushing. Wait until all sends, raw cleanup and
 	// deadline restoration have succeeded before handing the socket to splice.
