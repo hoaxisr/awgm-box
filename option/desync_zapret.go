@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // DesyncStage describes one supported Zapret2 operation. Zero repeats means one
@@ -99,7 +100,13 @@ type desyncZapretRow struct {
 	Init   string
 }
 
-var desyncZapretProfiles = func() []DesyncProfile {
+// desyncZapretProfileCount — число профилей в zapret_catalogue.json.
+const desyncZapretProfileCount = 484
+
+// Отступление от forkop: каталог разбирается по требованию, а не в инициализации
+// пакета. 290 КБ JSON и сборка всех профилей — на каждом старте, даже без desync,
+// это ~5 МиБ выделений на роутере.
+var desyncZapretProfiles = sync.OnceValue(func() []DesyncProfile {
 	var catalogue struct {
 		CatalogueInfo struct {
 			ProfileCount int
@@ -122,12 +129,12 @@ var desyncZapretProfiles = func() []DesyncProfile {
 		profiles[i] = DesyncProfile{row.Number, row.Family, row.Name, "zapret-" + strconv.Itoa(row.Number), chain}
 	}
 	return profiles
-}()
+})
 
 // DesyncZapretProfiles returns the complete pinned catalogue, in profile order.
 // The caller owns both the returned slice and every profile's chain.
 func DesyncZapretProfiles() []DesyncProfile {
-	profiles := slices.Clone(desyncZapretProfiles)
+	profiles := slices.Clone(desyncZapretProfiles())
 	for i := range profiles {
 		profiles[i].Chain = slices.Clone(profiles[i].Chain)
 	}
@@ -135,15 +142,18 @@ func DesyncZapretProfiles() []DesyncProfile {
 }
 
 func desyncZapretPresetNames() []string {
-	names := make([]string, len(desyncZapretProfiles))
-	for i, profile := range desyncZapretProfiles {
-		names[i] = profile.Preset
+	names := make([]string, desyncZapretProfileCount)
+	for i := range names {
+		names[i] = "zapret-" + strconv.Itoa(i+1)
 	}
 	return names
 }
 
 func desyncZapretPreset(name string) ([]DesyncStage, bool) {
-	for _, profile := range desyncZapretProfiles {
+	if !strings.HasPrefix(name, "zapret-") {
+		return nil, false // чужое имя каталога не разбирает
+	}
+	for _, profile := range desyncZapretProfiles() {
 		if profile.Preset == name {
 			return slices.Clone(profile.Chain), true
 		}
