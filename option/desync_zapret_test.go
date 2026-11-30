@@ -456,3 +456,20 @@ func TestDesyncZapretSchema(t *testing.T) {
 		})
 	}
 }
+
+// Имена пресетов строятся без разбора каталога — сверяем их с ним.
+func TestDesyncZapretPresetNamesMatchCatalogue(t *testing.T) {
+	profiles := DesyncZapretProfiles()
+	if len(profiles) != desyncZapretProfileCount {
+		t.Fatalf("catalogue has %d profiles, constant is %d", len(profiles), desyncZapretProfileCount)
+	}
+	names := desyncZapretPresetNames()
+	if len(names) != len(profiles) {
+		t.Fatalf("%d names for %d profiles", len(names), len(profiles))
+	}
+	for i, profile := range profiles {
+		if names[i] != profile.Preset {
+			t.Fatalf("name %d: %q, catalogue %q", i, names[i], profile.Preset)
+		}
+	}
+}
