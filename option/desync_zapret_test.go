@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
 	"reflect"
 	"slices"
 	"strconv"
@@ -472,4 +474,28 @@ func TestDesyncZapretPresetNamesMatchCatalogue(t *testing.T) {
 			t.Fatalf("name %d: %q, catalogue %q", i, names[i], profile.Preset)
 		}
 	}
+}
+
+// Каталог разбирается только по требованию. Проверка в отдельном процессе:
+// каталог портится до первого обращения, поэтому паника при чтении профилей
+// доказывает, что ни инициализация пакета, ни пресеты без zapret его не читали.
+func TestDesyncZapretCatalogueIsLazy(t *testing.T) {
+	if os.Getenv("DESYNC_LAZY_CHILD") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestDesyncZapretCatalogueIsLazy$", "-test.v")
+		cmd.Env = append(os.Environ(), "DESYNC_LAZY_CHILD=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	desyncZapretCatalogue = []byte("broken")
+	for _, preset := range []string{"split", "auto", "unknown"} {
+		_, _ = NormalizeDesyncOptions(DesyncOptions{Preset: preset})
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("catalogue was parsed before it was needed")
+		}
+	}()
+	DesyncZapretProfiles()
 }
