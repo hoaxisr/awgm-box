@@ -46,13 +46,19 @@ type URLTest struct {
 	interval                     time.Duration
 	tolerance                    uint16
 	idleTimeout                  time.Duration
+	bandwidth                    *bandwidthTest
 	group                        *URLTestGroup
 	checkAccess                  sync.Mutex
 	interruptExternalConnections bool
 }
 
 func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.URLTestOutboundOptions) (adapter.Outbound, error) {
+	bandwidth, err := newBandwidthTest(options.BandwidthTest, logger)
+	if err != nil {
+		return nil, err
+	}
 	outbound := &URLTest{
+		bandwidth:                    bandwidth,
 		Adapter:                      outbound.NewAdapter(C.TypeURLTest, tag, []string{N.NetworkTCP, N.NetworkUDP}, options.Outbounds),
 		ctx:                          ctx,
 		outbound:                     service.FromContext[adapter.OutboundManager](ctx),
@@ -93,6 +99,7 @@ func (s *URLTest) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 		if err != nil {
 			return err
 		}
+		group.bandwidth = s.bandwidth
 		s.group = group
 	case adapter.StartStateStarted:
 		s.group.PostStart()
@@ -223,6 +230,7 @@ func (s *URLTest) ListenPacket(ctx context.Context, destination M.Socksaddr) (ne
 }
 
 type URLTestGroup struct {
+	bandwidth                    *bandwidthTest
 	ctx                          context.Context
 	outbound                     adapter.OutboundManager
 	pause                        pause.Manager
@@ -287,6 +295,18 @@ func (g *URLTestGroup) PostStart() {
 	defer g.access.Unlock()
 	g.started.Store(true)
 	g.lastActive.Store(time.Now())
+	if g.bandwidth != nil {
+		g.bandwidth.start(g.ctx, g.outbounds, g.history, g.selectedOutboundTCP.Load, func(initial bool) bool {
+			g.access.Lock()
+			defer g.access.Unlock()
+			active := initial || (g.ticker != nil && time.Since(g.lastActive.Load()) <= g.idleTimeout)
+			return active && !g.pause.IsDevicePaused() && !g.pause.IsNetworkPaused()
+		}, func() {
+			if g.performUpdateCheck() {
+				g.history.NotifyUpdated()
+			}
+		})
+	}
 	go g.CheckOutbounds(g.ctx, false)
 }
 
@@ -310,6 +330,9 @@ func (g *URLTestGroup) Touch() {
 }
 
 func (g *URLTestGroup) Close() error {
+	if g.bandwidth != nil {
+		g.bandwidth.stop()
+	}
 	g.access.Lock()
 	defer g.access.Unlock()
 	if g.closed.Swap(true) {
@@ -328,28 +351,38 @@ func (g *URLTestGroup) Close() error {
 func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
 	var minDelay uint16
 	var minOutbound adapter.Outbound
-	var selectedOutbound adapter.Outbound
+	samples := g.bandwidth.snapshot()
+	var current adapter.Outbound
 	switch network {
 	case N.NetworkTCP:
-		selectedOutbound = g.selectedOutboundTCP.Load()
+		current = g.selectedOutboundTCP.Load()
 	case N.NetworkUDP:
-		selectedOutbound = g.selectedOutboundUDP.Load()
+		current = g.selectedOutboundUDP.Load()
 	}
-	if selectedOutbound != nil {
-		if history := g.history.LoadURLTestHistory(RealTag(selectedOutbound, network)); history != nil {
-			minOutbound = selectedOutbound
+	var bestPriority bandwidthPriority
+	if current != nil {
+		tag := RealTag(current, network)
+		if history := g.history.LoadURLTestHistory(tag); history != nil {
+			minOutbound = current
 			minDelay = history.Delay
+			bestPriority = samples.priority(current.Tag(), tag)
 		}
 	}
 	for _, detour := range g.outbounds {
 		if !common.Contains(detour.Network(), network) {
 			continue
 		}
-		history := g.history.LoadURLTestHistory(RealTag(detour, network))
+		tag := RealTag(detour, network)
+		history := g.history.LoadURLTestHistory(tag)
 		if history == nil {
 			continue
 		}
-		if minDelay == 0 || minDelay > history.Delay+g.tolerance {
+		priority := samples.priority(detour.Tag(), tag)
+		if priority < bestPriority {
+			continue
+		}
+		if minOutbound == nil || priority > bestPriority || int(minDelay) > int(history.Delay)+int(g.tolerance) {
+			bestPriority = priority
 			minDelay = history.Delay
 			minOutbound = detour
 		}
@@ -408,6 +441,9 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
 	result := urlTestOutbounds(ctx, g.outbound, g.history, g.logger, g.outbounds, g.link, g.interval, force)
 	g.performUpdateCheck()
 	g.history.NotifyUpdated()
+	if g.bandwidth != nil {
+		g.bandwidth.latencyReady()
+	}
 	return result, nil
 }
 

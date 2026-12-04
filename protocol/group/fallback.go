@@ -44,13 +44,19 @@ type Fallback struct {
 	link                         string
 	interval                     time.Duration
 	idleTimeout                  time.Duration
+	bandwidth                    *bandwidthTest
 	group                        *FallbackGroup
 	checkAccess                  sync.Mutex
 	interruptExternalConnections bool
 }
 
 func NewFallback(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.FallbackOutboundOptions) (adapter.Outbound, error) {
+	bandwidth, err := newBandwidthTest(options.BandwidthTest, logger)
+	if err != nil {
+		return nil, err
+	}
 	outbound := &Fallback{
+		bandwidth:                    bandwidth,
 		Adapter:                      outbound.NewAdapter(C.TypeFallback, tag, []string{N.NetworkTCP, N.NetworkUDP}, options.Outbounds),
 		ctx:                          ctx,
 		outbound:                     service.FromContext[adapter.OutboundManager](ctx),
@@ -82,6 +88,7 @@ func (s *Fallback) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 		if err != nil {
 			return err
 		}
+		group.bandwidth = s.bandwidth
 		s.group = group
 	case adapter.StartStateStarted:
 		s.group.PostStart()
@@ -210,6 +217,7 @@ func (s *Fallback) ListenPacket(ctx context.Context, destination M.Socksaddr) (n
 }
 
 type FallbackGroup struct {
+	bandwidth                    *bandwidthTest
 	ctx                          context.Context
 	outbound                     adapter.OutboundManager
 	pause                        pause.Manager
@@ -268,6 +276,14 @@ func (g *FallbackGroup) PostStart() {
 	defer g.access.Unlock()
 	g.started = true
 	g.lastActive.Store(time.Now())
+	if g.bandwidth != nil {
+		g.bandwidth.start(g.ctx, g.outbounds, g.history, g.selectedOutboundTCP.Load, func(initial bool) bool {
+			g.access.Lock()
+			defer g.access.Unlock()
+			active := initial || (g.ticker != nil && time.Since(g.lastActive.Load()) <= g.idleTimeout)
+			return active && !g.pause.IsDevicePaused() && !g.pause.IsNetworkPaused()
+		}, g.performUpdateCheck)
+	}
 	go g.CheckOutbounds(g.ctx, false)
 }
 
@@ -289,8 +305,12 @@ func (g *FallbackGroup) Touch() {
 }
 
 func (g *FallbackGroup) Close() error {
+	if g.bandwidth != nil {
+		g.bandwidth.stop()
+	}
 	g.access.Lock()
 	defer g.access.Unlock()
+	g.started = false
 	if g.ticker == nil {
 		return nil
 	}
@@ -307,17 +327,30 @@ func (g *FallbackGroup) Close() error {
 // member supporting network; the next check stays on the ticker, so a dead
 // group does not re-test every member on each dial.
 func (g *FallbackGroup) Select(network string) (adapter.Outbound, bool) {
-	var first adapter.Outbound
+	samples := g.bandwidth.snapshot()
+	var first, reachable adapter.Outbound
+	var bestPriority bandwidthPriority
 	for _, detour := range g.outbounds {
 		if !common.Contains(detour.Network(), network) {
 			continue
 		}
-		if g.history.LoadURLTestHistory(RealTag(detour, network)) != nil {
-			return detour, true
+		tag := RealTag(detour, network)
+		if g.history.LoadURLTestHistory(tag) != nil {
+			priority := samples.priority(detour.Tag(), tag)
+			if len(samples) == 0 || priority == bandwidthPassed {
+				return detour, true
+			}
+			if reachable == nil || priority > bestPriority {
+				bestPriority = priority
+				reachable = detour
+			}
 		}
 		if first == nil {
 			first = detour
 		}
+	}
+	if reachable != nil {
+		return reachable, true
 	}
 	return first, false
 }
@@ -378,6 +411,9 @@ func (g *FallbackGroup) urlTest(ctx context.Context, force bool) (map[string]uin
 	defer g.checking.Store(false)
 	result := URLTestOutbounds(ctx, g.outbound, g.history, g.logger, g.outbounds, g.link, g.interval, force)
 	g.performUpdateCheck()
+	if g.bandwidth != nil {
+		g.bandwidth.latencyReady()
+	}
 	return result, nil
 }
 
