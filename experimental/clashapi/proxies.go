@@ -2,6 +2,7 @@ package clashapi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sort"
 	"strconv"
@@ -29,6 +30,7 @@ func proxyRouter(server *Server, router adapter.Router) http.Handler {
 		r.Use(parseProxyName, findProxyByName(server))
 		r.Get("/", getProxy(server))
 		r.Get("/delay", getProxyDelay(server))
+		r.Post("/bandwidth", testProxyBandwidth(server))
 		r.Put("/", updateProxy)
 	})
 	return r
@@ -210,6 +212,30 @@ func groupContains(outboundManager adapter.OutboundManager, outboundGroup adapte
 		}
 	}
 	return false
+}
+
+// Manual checks use a fixed public object and leave group selection alone.
+func testProxyBandwidth(server *Server) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		proxy := r.Context().Value(CtxKeyProxy).(adapter.Outbound)
+		ctx, cancel := context.WithCancel(server.ctx)
+		stop := context.AfterFunc(r.Context(), cancel)
+		defer stop()
+		defer cancel()
+		const size = 128 * 1024
+		rate, err := urltest.TryDownload(ctx, proxy, "https://speed.cloudflare.com/__down?bytes=131072", size, 20*time.Second)
+		if errors.Is(err, urltest.ErrDownloadBusy) {
+			render.Status(r, http.StatusTooManyRequests)
+			render.JSON(w, r, newError("Another download check is running"))
+			return
+		}
+		if err != nil {
+			render.Status(r, http.StatusServiceUnavailable)
+			render.JSON(w, r, newError("Download check failed"))
+			return
+		}
+		render.JSON(w, r, render.M{"kbps": rate})
+	}
 }
 
 func getProxyDelay(server *Server) func(w http.ResponseWriter, r *http.Request) {
