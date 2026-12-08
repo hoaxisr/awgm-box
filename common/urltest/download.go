@@ -3,6 +3,7 @@ package urltest
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -21,10 +22,21 @@ import (
 // Concurrent probes would divide the available bandwidth between them.
 var downloadSlot = semaphore.NewWeighted(1)
 
+var ErrDownloadBusy = errors.New("another download check is running")
+
 // Download waits for the shared link before timing a bounded transfer.
 func Download(ctx context.Context, detour N.Dialer, link string, maxBytes int, timeout time.Duration) (int64, error) {
 	if err := downloadSlot.Acquire(ctx, 1); err != nil {
 		return 0, err
+	}
+	defer downloadSlot.Release(1)
+	return measureDownload(ctx, detour, link, maxBytes, timeout)
+}
+
+// TryDownload returns ErrDownloadBusy if another probe is active or waiting.
+func TryDownload(ctx context.Context, detour N.Dialer, link string, maxBytes int, timeout time.Duration) (int64, error) {
+	if !downloadSlot.TryAcquire(1) {
+		return 0, ErrDownloadBusy
 	}
 	defer downloadSlot.Release(1)
 	return measureDownload(ctx, detour, link, maxBytes, timeout)

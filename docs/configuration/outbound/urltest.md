@@ -77,3 +77,8 @@ and paused networks skip rounds. Among reachable paths the group prefers a passi
 sample, then an untested path, then one below threshold. Within each set
 URLTest retains its RTT tolerance and Fallback retains its configured
 order. If all downloads fail, reachable members can still carry traffic.
+
+A manual `POST /proxies/{name}/bandwidth` through the Clash API shares
+the same slot. It returns HTTP 429 if a check is in progress. Otherwise
+it downloads 128 KiB from Cloudflare through the requested outbound and
+returns the rate in `kbps`. Manual checks do not change group selection.
