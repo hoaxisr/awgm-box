@@ -92,11 +92,7 @@ func (c *UTLSClientConfig) Client(conn net.Conn) (Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	uConn, err := newUConn(conn, c.config.Clone(), c.id)
-	if err != nil {
-		return nil, err
-	}
-	return &utlsALPNWrapper{utlsConnWrapper{uConn}, c.config.NextProtos}, nil
+	return &utlsALPNWrapper{utlsConnWrapper{utls.UClient(conn, c.config.Clone(), c.id)}, c.config.NextProtos}, nil
 }
 
 func (c *UTLSClientConfig) SetSessionIDGenerator(generator func(clientHello []byte, sessionID []byte) error) {
@@ -378,8 +374,8 @@ var (
 func init() {
 	modernFingerprints := []utls.ClientHelloID{
 		utls.HelloChrome_Auto,
-		helloFirefox148,
-		helloSafari263,
+		utls.HelloFirefox_Auto,
+		utls.HelloSafari_Auto,
 	}
 	randomFingerprint = modernFingerprints[rand.Intn(len(modernFingerprints))]
 
@@ -400,11 +396,11 @@ func uTLSClientHelloID(name string) (utls.ClientHelloID, error) {
 	case "chrome", "":
 		return utls.HelloChrome_Auto, nil
 	case "firefox":
-		return helloFirefox148, nil
+		return utls.HelloFirefox_Auto, nil
 	case "edge":
 		return utls.HelloEdge_Auto, nil
 	case "safari":
-		return helloSafari263, nil
+		return utls.HelloSafari_Auto, nil
 	case "360":
 		return utls.Hello360_Auto, nil
 	case "qq":

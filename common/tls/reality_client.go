@@ -158,12 +158,9 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
 	if e.uClient.fragment || e.uClient.recordFragment {
 		conn = tf.NewConn(conn, ctx, e.uClient.fragment, e.uClient.recordFragment, e.uClient.fragmentFallbackDelay)
 	}
-	uConn, err := newUConn(conn, uConfig, e.uClient.id)
-	if err != nil {
-		return nil, err
-	}
+	uConn := utls.UClient(conn, uConfig, e.uClient.id)
 	verifier.UConn = uConn
-	err = uConn.BuildHandshakeState()
+	err := uConn.BuildHandshakeState()
 	if err != nil {
 		return nil, err
 	}
