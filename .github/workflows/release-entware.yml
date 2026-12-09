@@ -85,6 +85,9 @@ jobs:
           # у пакетов менялось (.gpg → .pgp), поэтому glob, а не имена.
           cat "$KEYS_TMP"/x/usr/share/keyrings/* > "$KEYRING"
           echo "keyring: $(gpg --list-packets "$KEYRING" | grep -c ':public key packet:') keys"
+          # OpenWrt-тулчейн — с archive.openwrt.org, downloads.* как запасной: патч апстрима
+          # (b119c4509). 09.12.2026 downloads.openwrt.org отдавал 503 и ронял naive-джобы.
+          git -C "$HOME/cronet-go/naiveproxy" apply < .github/cronet_get_openwrt.patch
           ( cd "$HOME/cronet-go" && go run ./cmd/build-naive --target="linux/${{ matrix.goarch }}" --libc=musl download-toolchain )
 
       - name: Build awgm-box (${{ matrix.arch }})
