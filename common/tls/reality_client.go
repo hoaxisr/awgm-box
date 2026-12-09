@@ -220,6 +220,11 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
 	}
 	ecdheKey := keyShareKeys.Ecdhe
 	if ecdheKey == nil {
+		// Отпечаток без чистого X25519: сервер берёт X25519-половину из
+		// X25519MLKEM768 (REALITY ebbbf46e), клиент — как Xray и mihomo.
+		ecdheKey = keyShareKeys.MlkemEcdhe
+	}
+	if ecdheKey == nil {
 		return nil, E.New("nil ecdheKey")
 	}
 	authKey, err := ecdheKey.ECDH(publicKey)
