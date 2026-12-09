@@ -101,7 +101,7 @@ func NewAdaptive(tag string, o option.Desync2OutboundOptions) *Adaptive {
 	}
 	// Only the new default verification field changed HEAD's normalized JSON.
 	// Explicit new policies/programs are separate partitions, never legacy owners.
-	if o.Socket == nil && o.Adaptive != nil && o.Adaptive.VerifyBytes == 32768 && len(o.Adaptive.Programs) == 0 && o.Adaptive.UDP == nil && !o.Adaptive.QUICFallback && o.Adaptive.Relearn == nil {
+	if o.Socket == nil && o.Adaptive != nil && o.Adaptive.VerifyBytes == 32768 && len(o.Adaptive.Programs) == 0 && o.Adaptive.UDP == nil && o.Adaptive.Relearn == nil {
 		legacy := o
 		adaptive := *o.Adaptive
 		adaptive.VerifyBytes = 0

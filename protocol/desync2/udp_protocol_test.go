@@ -3,15 +3,12 @@ package desync2
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"net"
 	"reflect"
-	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/sagernet/sing-box/adapter"
 	engine "github.com/sagernet/sing-box/common/desync2"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common/json/badoption"
@@ -42,7 +39,6 @@ func TestUDPProtocolsExploreIndependently(t *testing.T) {
 				for round := 0; round < 3; round++ {
 					a := adaptiveForTest(t)
 					a.options.Adaptive.Timeout = badoption.Duration(time.Second)
-					a.options.Adaptive.QUICFallback = true
 					a.setCatalog(catalog)
 					a.store = store
 					if err := a.Load(); err != nil {
@@ -97,34 +93,30 @@ func TestUDPProtocolsExploreIndependently(t *testing.T) {
 					t.Fatal(err)
 				}
 				h.udpAdaptive = a
-				metadata := &adapter.InboundContext{Network: "udp", Destination: target}
-				if !h.RejectFlow(metadata, initialForLearning()) {
-					t.Error("persisted QUIC failures did not enable TUN fallback")
+				keys := destinationKeys(target, h.networkPartition())
+				requireQUICFailed(t, a, keys[0], a.catalogIDs...)
+				// Every recipe failed equally, so pin one the ranking does not choose.
+				pinned := a.catalogIDs[0]
+				if strategyID(a.rankedProtocol(keys, 1, "quic")[0]) == pinned {
+					pinned = a.catalogIDs[1]
 				}
-				state := &udpLearning{adaptive: a, ctx: context.Background(), flows: map[string]*udpLearningEndpoint{}, fallback: true}
-				defer state.close()
-				if _, err := state.selectOptions(initialForLearning(), target.UDPAddr()); !errors.Is(err, syscall.ECONNREFUSED) {
-					t.Errorf("QUIC fallback returned %v", err)
-				}
-				if h.RejectFlow(metadata, request) {
-					t.Error("QUIC fallback rejected a different UDP protocol")
-				}
-				control := ControlRequest{Host: target.String(), Network: "udp", Strategy: a.catalogIDs[0]}
+				before := a.Stats().Entries[keys[0]].Strategies
+				control := ControlRequest{Host: target.String(), Network: "udp", Strategy: pinned}
 				if err := h.ControlDesync("pin", control); err != nil {
 					t.Fatal(err)
 				}
-				if h.RejectFlow(metadata, initialForLearning()) {
-					t.Error("QUIC fallback overrode pin")
+				if strategyID(a.rankedProtocol(keys, 1, "quic")[0]) != pinned {
+					t.Error("persisted QUIC failures overrode pin")
 				}
 				if err := h.ControlDesync("unpin", control); err != nil {
 					t.Fatal(err)
 				}
-				if !h.RejectFlow(metadata, initialForLearning()) {
-					t.Error("unpin lost QUIC health")
+				if entry := a.Stats().Entries[keys[0]]; entry.Pinned != "" || !reflect.DeepEqual(before, entry.Strategies) {
+					t.Error("pin/unpin changed learned QUIC evidence")
 				}
-				before := a.Stats().Entries
+				previous := a.Stats().Entries
 				h.InterfaceUpdated(context.Background())
-				if h.RejectFlow(metadata, initialForLearning()) || !reflect.DeepEqual(before, a.Stats().Entries) {
+				if a.Stats().Entries[destinationKeys(target, h.networkPartition())[0]] != nil || !reflect.DeepEqual(previous, a.Stats().Entries) {
 					t.Error("route change reused or modified prior-route UDP evidence")
 				}
 				if len(tcp.Stats().Entries) != 0 {

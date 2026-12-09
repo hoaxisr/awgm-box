@@ -11,7 +11,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sagernet/sing-box/adapter"
 	engine "github.com/sagernet/sing-box/common/desync2"
 	"github.com/sagernet/sing-box/option"
 	M "github.com/sagernet/sing/common/metadata"
@@ -141,14 +140,13 @@ type udpLearning struct {
 	readDeadline  time.Time
 	writeDeadline time.Time
 	closed        bool
-	fallback      bool
 }
 
 func (h *Outbound) udpCallbacks(ctx context.Context, actual, logical M.Socksaddr) *engine.UDPCallbacks {
 	if h.udpAdaptive == nil {
 		return nil
 	}
-	state := &udpLearning{adaptive: h.udpAdaptive, ctx: ctx, generation: h.networkPartition(), actual: actual, logical: logical, flows: map[string]*udpLearningEndpoint{}, fallback: h.options.Adaptive.QUICFallback}
+	state := &udpLearning{adaptive: h.udpAdaptive, ctx: ctx, generation: h.networkPartition(), actual: actual, logical: logical, flows: map[string]*udpLearningEndpoint{}}
 	return &engine.UDPCallbacks{Select: state.selectOptions, ReadStart: state.beginRead, ReadDone: state.endRead,
 		WriteDone: state.writeDone, Deadlines: state.setDeadlines, Fake: state.fake, Close: state.close}
 }
@@ -362,9 +360,6 @@ func (s *udpLearning) selectOptions(payload []byte, addr net.Addr) (option.Desyn
 	}
 	keys := destinationKeys(logical, s.generation)
 	quic := engine.IsQUICInitial(payload)
-	if s.fallback && quic && s.adaptive.quicDead(keys) {
-		return option.Desync2OutboundOptions{}, syscall.ECONNREFUSED
-	}
 	candidate := s.adaptive.rankedProtocol(keys, 1, request.kind)[0]
 	expectsReply := engine.UDPExpectsReply(payload)
 	if endpoint == nil {
@@ -626,41 +621,4 @@ func (s *udpLearning) close() {
 			}
 		}
 	}
-}
-
-func (a *Adaptive) quicDead(keys []string) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	entry := a.entries[keys[0]]
-	if entry == nil || entry.Pinned != "" {
-		return false
-	}
-	failed := 0
-	for _, score := range entry.Strategies {
-		// Other recipes' failures do not invalidate this usable choice. Its
-		// own next failure must establish that it stopped working.
-		recovered := score.QUICLastSuccess.After(score.QUICLastFailure)
-		// Equal timestamps can result from coarse clocks. New snapshots also
-		// retain protocol-local failure streaks, which preserve event order.
-		if !score.QUICLastSuccess.IsZero() && score.QUICLastSuccess.Equal(score.QUICLastFailure) && score.Protocols != nil && score.Protocols.QUIC != nil {
-			recovered = score.Protocols.QUIC.ConsecutiveFailures == 0
-		}
-		if recovered {
-			return false
-		}
-		if !score.QUICLastFailure.IsZero() && time.Since(score.QUICLastFailure) < 5*time.Minute {
-			failed++
-		}
-	}
-	return failed >= min(3, len(a.catalog))
-}
-
-// RejectFlow is consulted before a new TUN flow is accepted, so the stack can
-// return a real ICMP port-unreachable response using its original IP packet.
-func (h *Outbound) RejectFlow(metadata *adapter.InboundContext, packet []byte) bool {
-	if h.udpAdaptive == nil || !h.options.Adaptive.QUICFallback || !engine.IsQUICInitial(packet) {
-		return false
-	}
-	destination := learningIdentity(metadata.Destination, metadata)
-	return h.udpAdaptive.quicDead(destinationKeys(destination, h.networkPartition()))
 }

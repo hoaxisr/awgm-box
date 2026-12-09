@@ -27,9 +27,7 @@ func TestPassiveQUICCannotEstablishApplicationHealth(t *testing.T) {
 					a.recordUDP(keys, id, "QUIC timeout", outcomeFailure, 0, "quic")
 				}
 			}
-			if !a.quicDead(keys) {
-				t.Fatal("fixture did not establish fallback")
-			}
+			requireQUICFailed(t, a, keys[0], a.catalogIDs...)
 			packet := replyForTest(udpReplyKey{kind: "quic", id: "client00"}, 1200)
 			if kind != "invalid short ciphertext" {
 				packet[0] = 0xc0
@@ -47,9 +45,10 @@ func TestPassiveQUICCannotEstablishApplicationHealth(t *testing.T) {
 			}
 			s.expire(target.String())
 			score := a.Stats().Entries[keys[0]].Strategies[strategyID(candidate)]
-			if score.Verified != 0 || score.Success != 0 || !score.QUICLastSuccess.IsZero() || score.BannedUntil.IsZero() || !a.quicDead(keys) {
+			if score.Verified != 0 || score.Success != 0 || !score.QUICLastSuccess.IsZero() || score.BannedUntil.IsZero() {
 				t.Fatalf("public CID/bytes changed authenticated application health: %+v", score)
 			}
+			requireQUICFailed(t, a, keys[0], a.catalogIDs...)
 			if score.Failure != 2 || score.Handshakes > 1 || a.Stats().Active != 0 {
 				t.Fatalf("passive observation added failures or leaked a probe: %+v", score)
 			}

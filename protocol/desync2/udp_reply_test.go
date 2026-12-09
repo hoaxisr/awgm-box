@@ -56,7 +56,7 @@ func TestQUICReplyCorrelationRemainsPassive(t *testing.T) {
 			a.setCatalog(udpCatalog(a.options))
 			target := M.ParseSocksaddr("192.0.2.1:443")
 			keys := destinationKeys(target, 0)
-			s := &udpLearning{adaptive: a, ctx: context.Background(), flows: map[string]*udpLearningEndpoint{}, fallback: true}
+			s := &udpLearning{adaptive: a, ctx: context.Background(), flows: map[string]*udpLearningEndpoint{}}
 			defer s.close()
 			request := initialWithSourceForTest(source)
 			candidate, err := s.selectSentOptions(request, target.UDPAddr())
@@ -72,18 +72,17 @@ func TestQUICReplyCorrelationRemainsPassive(t *testing.T) {
 			for range 5 {
 				s.receivePacket(replyForTest(fakeKey, 65500), target.UDPAddr())
 			}
-			if !a.quicDead(keys) {
-				t.Fatal("fake CID replies recovered QUIC")
-			}
+			requireQUICFailed(t, a, keys[0], a.catalogIDs[:3]...)
 			realKey, _ := udpRequestKey(request)
 			for range 5 {
 				s.receivePacket(replyForTest(realKey, 65500), target.UDPAddr())
 			}
+			requireQUICFailed(t, a, keys[0], a.catalogIDs[:3]...)
 			if source == "" {
-				if !a.quicDead(keys) || a.Stats().Entries[keys[0]].Strategies[strategyID(candidate)].Verified != 0 || a.Stats().Active != 0 {
+				if a.Stats().Entries[keys[0]].Strategies[strategyID(candidate)].Verified != 0 || a.Stats().Active != 0 {
 					t.Fatal("zero-CID traffic changed QUIC health or reserved a probe")
 				}
-			} else if !a.quicDead(keys) || a.Stats().Entries[keys[0]].Strategies[strategyID(candidate)].Verified != 0 || a.Stats().Entries[keys[0]].Strategies[strategyID(candidate)].Handshakes != 1 {
+			} else if a.Stats().Entries[keys[0]].Strategies[strategyID(candidate)].Verified != 0 || a.Stats().Entries[keys[0]].Strategies[strategyID(candidate)].Handshakes != 1 {
 				t.Fatal("public CID correlation restored unverified QUIC health")
 			}
 		})
