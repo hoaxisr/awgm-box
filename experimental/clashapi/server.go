@@ -127,6 +127,7 @@ func NewServer(ctx context.Context, logFactory log.ObservableFactory, options op
 		r.Mount("/profile", profileRouter())
 		r.Mount("/cache", cacheRouter(ctx))
 		r.Mount("/desync", desyncRouter(ctx))
+		r.Mount("/desync2", desync2Router(ctx))
 		r.Mount("/dns", dnsRouter(s.dnsRouter))
 		r.Mount("/awg", awgRouter(s.endpoint))
 

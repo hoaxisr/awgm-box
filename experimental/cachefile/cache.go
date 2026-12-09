@@ -34,6 +34,7 @@ var (
 		string(bucketRDRC),
 		string(bucketDNSCache),
 		string(bucketDesync),
+		string(bucketDesync2),
 	}
 
 	cacheIDDefault = []byte("default")
@@ -48,6 +49,7 @@ var _ adapter.CacheFile = (*CacheFile)(nil)
 
 type CacheFile struct {
 	desync            desyncPending
+	desync2           desyncPending
 	ctx               context.Context
 	logger            logger.Logger
 	path              string
@@ -115,6 +117,8 @@ func New(ctx context.Context, logger logger.Logger, options option.CacheFileOpti
 	flushTimer := time.NewTimer(time.Hour)
 	flushTimer.Stop()
 	return &CacheFile{
+		desync:         desyncPending{bucket: bucketDesync},
+		desync2:        desyncPending{bucket: bucketDesync2},
 		ctx:            ctx,
 		logger:         logger,
 		path:           filemanager.BasePath(ctx, path),

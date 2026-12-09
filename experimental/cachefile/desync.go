@@ -2,6 +2,7 @@ package cachefile
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -9,26 +10,39 @@ import (
 	"github.com/sagernet/bbolt"
 )
 
-var bucketDesync = []byte("desync_v1")
+var (
+	bucketDesync  = []byte("desync_v1")
+	bucketDesync2 = []byte("desync2")
+)
 
+// desyncPending coalesces snapshot writes of one desync bucket.
 type desyncPending struct {
 	sync.Mutex
+	bucket  []byte
 	pending map[string][]byte
 	timer   *time.Timer
 	closed  bool
 }
 
 func (c *CacheFile) LoadDesync(partition string) ([]byte, error) {
-	c.desync.Lock()
-	if data, ok := c.desync.pending[partition]; ok {
+	return c.loadDesync(&c.desync, partition)
+}
+
+func (c *CacheFile) LoadDesync2(partition string) ([]byte, error) {
+	return c.loadDesync(&c.desync2, partition)
+}
+
+func (c *CacheFile) loadDesync(p *desyncPending, partition string) ([]byte, error) {
+	p.Lock()
+	if data, ok := p.pending[partition]; ok {
 		result := append([]byte(nil), data...)
-		c.desync.Unlock()
+		p.Unlock()
 		return result, nil
 	}
-	c.desync.Unlock()
+	p.Unlock()
 	var result []byte
 	err := c.view(func(tx *bbolt.Tx) error {
-		bucket := c.bucket(tx, bucketDesync)
+		bucket := c.bucket(tx, p.bucket)
 		if bucket != nil {
 			result = append([]byte(nil), bucket.Get([]byte(partition))...)
 		}
@@ -39,22 +53,30 @@ func (c *CacheFile) LoadDesync(partition string) ([]byte, error) {
 
 // StoreDesync coalesces snapshots per partition. No network event writes to disk.
 func (c *CacheFile) StoreDesync(partition string, data []byte) error {
+	return c.storeDesync(&c.desync, partition, data)
+}
+
+func (c *CacheFile) StoreDesync2(partition string, data []byte) error {
+	return c.storeDesync(&c.desync2, partition, data)
+}
+
+func (c *CacheFile) storeDesync(p *desyncPending, partition string, data []byte) error {
 	if len(partition) > 256 || len(data) > 16<<20 || !json.Valid(data) {
 		return fmt.Errorf("invalid desync snapshot")
 	}
-	c.desync.Lock()
-	defer c.desync.Unlock()
-	if c.desync.closed {
+	p.Lock()
+	defer p.Unlock()
+	if p.closed {
 		return fmt.Errorf("desync cache closed")
 	}
-	if c.desync.pending == nil {
-		c.desync.pending = map[string][]byte{}
+	if p.pending == nil {
+		p.pending = map[string][]byte{}
 	}
-	if _, ok := c.desync.pending[partition]; !ok && len(c.desync.pending) >= 128 {
+	if _, ok := p.pending[partition]; !ok && len(p.pending) >= 128 {
 		return fmt.Errorf("too many pending desync partitions")
 	}
 	total := len(data)
-	for key, value := range c.desync.pending {
+	for key, value := range p.pending {
 		if key != partition {
 			total += len(value)
 		}
@@ -62,10 +84,10 @@ func (c *CacheFile) StoreDesync(partition string, data []byte) error {
 	if total > 32<<20 {
 		return fmt.Errorf("pending desync snapshots exceed 32 MiB")
 	}
-	c.desync.pending[partition] = append([]byte(nil), data...)
-	if c.desync.timer == nil {
-		c.desync.timer = time.AfterFunc(5*time.Second, func() {
-			if err := c.FlushDesync(); err != nil {
+	p.pending[partition] = append([]byte(nil), data...)
+	if p.timer == nil {
+		p.timer = time.AfterFunc(5*time.Second, func() {
+			if err := c.flushDesync(p); err != nil {
 				c.logger.Error("flush desync cache: ", err)
 			}
 		})
@@ -73,21 +95,25 @@ func (c *CacheFile) StoreDesync(partition string, data []byte) error {
 	return nil
 }
 func (c *CacheFile) FlushDesync() error {
-	c.desync.Lock()
-	defer c.desync.Unlock()
-	if c.desync.timer != nil {
-		c.desync.timer.Stop()
-		c.desync.timer = nil
+	return c.flushDesync(&c.desync)
+}
+
+func (c *CacheFile) flushDesync(p *desyncPending) error {
+	p.Lock()
+	defer p.Unlock()
+	if p.timer != nil {
+		p.timer.Stop()
+		p.timer = nil
 	}
-	if len(c.desync.pending) == 0 {
+	if len(p.pending) == 0 {
 		return nil
 	}
 	err := c.batch(func(tx *bbolt.Tx) error {
-		bucket, err := c.createBucket(tx, bucketDesync)
+		bucket, err := c.createBucket(tx, p.bucket)
 		if err != nil {
 			return err
 		}
-		for key, data := range c.desync.pending {
+		for key, data := range p.pending {
 			if err = bucket.Put([]byte(key), data); err != nil {
 				return err
 			}
@@ -142,20 +168,28 @@ func (c *CacheFile) FlushDesync() error {
 		return nil
 	})
 	if err == nil {
-		c.desync.pending = nil
+		p.pending = nil
 	}
 	return err
 }
 func (c *CacheFile) ClearDesync(partition string) error {
-	c.desync.Lock()
-	defer c.desync.Unlock()
+	return c.clearDesync(&c.desync, partition)
+}
+
+func (c *CacheFile) ClearDesync2(partition string) error {
+	return c.clearDesync(&c.desync2, partition)
+}
+
+func (c *CacheFile) clearDesync(p *desyncPending, partition string) error {
+	p.Lock()
+	defer p.Unlock()
 	if partition == "" {
-		c.desync.pending = nil
+		p.pending = nil
 	} else {
-		delete(c.desync.pending, partition)
+		delete(p.pending, partition)
 	}
 	return c.batch(func(tx *bbolt.Tx) error {
-		bucket := c.bucket(tx, bucketDesync)
+		bucket := c.bucket(tx, p.bucket)
 		if bucket == nil {
 			return nil
 		}
@@ -175,8 +209,12 @@ func (c *CacheFile) ClearDesync(partition string) error {
 	})
 }
 func (c *CacheFile) closeDesync() error {
-	c.desync.Lock()
-	c.desync.closed = true
-	c.desync.Unlock()
-	return c.FlushDesync()
+	return errors.Join(c.closeDesyncBucket(&c.desync), c.closeDesyncBucket(&c.desync2))
+}
+
+func (c *CacheFile) closeDesyncBucket(p *desyncPending) error {
+	p.Lock()
+	p.closed = true
+	p.Unlock()
+	return c.flushDesync(p)
 }
