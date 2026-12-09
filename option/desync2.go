@@ -265,6 +265,12 @@ func NormalizeDesync2Options(o Desync2OutboundOptions) (Desync2OutboundOptions, 
 		if a.VerifyBytes < 1024 || a.VerifyBytes > 1048576 {
 			return o, fmt.Errorf("adaptive verify_bytes must be 1024..1048576")
 		}
+		// awgm-box: the QUIC->TCP fallback needs the forkop sing-tun patch
+		// (ICMP Port Unreachable for a rejected flow) and a router hook; neither
+		// is carried, so a rejected QUIC flow would only time out.
+		if a.QUICFallback {
+			return o, fmt.Errorf("adaptive quic_fallback is not supported by awgm-box")
+		}
 		if len(a.Programs) > 32 {
 			return o, fmt.Errorf("adaptive supports at most 32 programs")
 		}

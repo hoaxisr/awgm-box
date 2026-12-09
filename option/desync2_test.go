@@ -212,3 +212,22 @@ func TestDesync2SocketControlsRejectDetour(t *testing.T) {
 	}
 }
 
+// awgm-box does not carry the sing-tun patch the QUIC->TCP fallback needs.
+func TestDesync2RejectsQUICFallback(t *testing.T) {
+	for _, input := range []string{`{"preset":"auto"}`, `{"preset":"auto","adaptive":{"quic_fallback":false}}`} {
+		var o Desync2OutboundOptions
+		if err := json.Unmarshal([]byte(input), &o); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NormalizeDesync2Options(o); err != nil {
+			t.Fatalf("%s: %v", input, err)
+		}
+	}
+	var o Desync2OutboundOptions
+	if err := json.Unmarshal([]byte(`{"preset":"auto","adaptive":{"quic_fallback":true}}`), &o); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NormalizeDesync2Options(o); err == nil || !strings.Contains(err.Error(), "quic_fallback") {
+		t.Fatalf("quic_fallback accepted: %v", err)
+	}
+}

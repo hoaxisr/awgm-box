@@ -34,6 +34,8 @@ func (o Desync2AdaptiveOptions) DescribeSchema(builder schema.Builder) (*schema.
 			node.MaxItems = &maximum
 		}
 	}
+	// awgm-box rejects quic_fallback: true (see NormalizeDesync2Options).
+	object.Properties.Put("quic_fallback", &schema.Node{Type: "boolean", Enum: []any{false}})
 	return object, nil
 }
 
