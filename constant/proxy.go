@@ -6,6 +6,7 @@ const (
 	TypeTProxy             = "tproxy"
 	TypeDirect             = "direct"
 	TypeDesync             = "desync"
+	TypeDesync2            = "desync2"
 	TypeBridge             = "bridge"
 	TypeBlock              = "block"
 	TypeDNS                = "dns"
@@ -70,6 +71,8 @@ func ProxyDisplayName(proxyType string) string {
 		return "Direct"
 	case TypeDesync:
 		return "Desync"
+	case TypeDesync2:
+		return "Desync2"
 	case TypeBridge:
 		return "Bridge"
 	case TypeBlock:

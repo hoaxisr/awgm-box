@@ -1,0 +1,125 @@
+package desync2
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+
+	engine "github.com/sagernet/sing-box/common/desync2"
+	"github.com/sagernet/sing-box/option"
+)
+
+const maxAdaptiveStrategies = 544
+
+// Hash the effective ordered program, excluding names, dialer and learning
+// settings. Changing any packet parameter creates a fresh learning identity.
+func strategyID(o option.Desync2OutboundOptions) string {
+	cloned := cloneDesyncOptions(o).Profiles
+	profiles := make([]option.Desync2Profile, 0, len(cloned))
+	// TCP and UDP filters are disjoint. Preserve order within each network,
+	// while ignoring interleaving that cannot change either execution path.
+	for _, network := range []string{"tcp", "udp"} {
+		for _, profile := range cloned {
+			if profile.Network != network {
+				continue
+			}
+			profile.Name = ""
+			profiles = append(profiles, profile)
+		}
+	}
+	data, _ := json.Marshal(profiles)
+	if o.Socket != nil {
+		data, _ = json.Marshal(struct {
+			Profiles []option.Desync2Profile
+			Socket   *option.Desync2SocketOptions
+		}{Profiles: profiles, Socket: o.Socket})
+	}
+	sum := sha256.Sum256(data)
+	return "v2:" + hex.EncodeToString(sum[:16])
+}
+
+func cloneDesyncOptions(o option.Desync2OutboundOptions) option.Desync2OutboundOptions {
+	data, _ := json.Marshal(o)
+	var result option.Desync2OutboundOptions
+	_ = json.Unmarshal(data, &result)
+	result.SocketControl = o.SocketControl
+	result.SocketControlOwnsBind = o.SocketControlOwnsBind
+	result.TCPKeepAliveSystemDefaults = o.TCPKeepAliveSystemDefaults
+	result.UDPBindPort = o.UDPBindPort
+	result.UDPFragmentDefault = o.UDPFragmentDefault
+	return result
+}
+
+// Keep the existing ranking/retry/persistence machinery and replace its old
+// parameter search with bounded programs derived from the requested sources.
+// UDP is fixed throughout TCP learning, so a TCP result cannot select a UDP plan.
+func adaptiveCatalog(o option.Desync2OutboundOptions) []option.Desync2OutboundOptions {
+	catalog := make([]option.Desync2OutboundOptions, 0, len(option.Desync2Presets))
+	seen := make(map[string]bool)
+	add := func(candidate option.Desync2OutboundOptions) {
+		candidate.AutoTune, candidate.Adaptive = nil, nil
+		candidate.Preset = ""
+		if engine.Validate(candidate) != nil {
+			return
+		}
+		id := strategyID(candidate)
+		if seen[id] {
+			return
+		}
+		seen[id] = true
+		catalog = append(catalog, cloneDesyncOptions(candidate))
+	}
+	add(o)
+	names := []string{"split", "tlsrec", "flowseal-general", "flowseal-youtube", "flowseal-simple", "flowseal-fake-tls-auto", "fake-md5", "fake-autottl", "fake-tlsrec", "seven-disorder", "hostfake-md5", "sni-delete", "oob", "disoob", "ipfrag"}
+	names = append(names, "fake-md5-badack", "fake-badack", "fake-badsum", "fake-noack", "fake-finrst", "split-overlap")
+	if o.Adaptive != nil && o.Adaptive.Candidates != nil {
+		names = o.Adaptive.Candidates
+	}
+	for _, name := range names {
+		off := false
+		candidate, err := option.NormalizeDesync2Options(option.Desync2OutboundOptions{Preset: name, AutoTune: &off})
+		if err != nil {
+			continue
+		}
+		profiles := make([]option.Desync2Profile, 0, len(candidate.Profiles)+len(o.Profiles))
+		for _, p := range candidate.Profiles {
+			if p.Network == "tcp" {
+				profiles = append(profiles, p)
+			}
+		}
+		for _, p := range o.Profiles {
+			if p.Network == "udp" {
+				profiles = append(profiles, p)
+			}
+		}
+		candidate.Profiles = profiles
+		candidate.DialerOptions = o.DialerOptions
+		candidate.Socket = o.Socket
+		add(candidate)
+	}
+	if o.Adaptive != nil {
+		for _, program := range o.Adaptive.Programs {
+			candidate := option.Desync2OutboundOptions{Profiles: program.Profiles, Socket: program.Socket, DialerOptions: o.DialerOptions}
+			if candidate.Socket == nil {
+				candidate.Socket = o.Socket
+			}
+			profiles := make([]option.Desync2Profile, 0, len(program.Profiles)+len(o.Profiles))
+			for _, profile := range candidate.Profiles {
+				if profile.Network == "tcp" {
+					profiles = append(profiles, profile)
+				}
+			}
+			for _, profile := range o.Profiles {
+				if profile.Network == "udp" {
+					profiles = append(profiles, profile)
+				}
+			}
+			candidate.Profiles = profiles
+			add(candidate)
+		}
+	}
+	if len(catalog) == 0 {
+		catalog = append(catalog, cloneDesyncOptions(o))
+	}
+	return catalog
+}
