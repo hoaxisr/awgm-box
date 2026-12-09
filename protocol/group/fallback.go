@@ -118,10 +118,10 @@ func (s *Fallback) AttachConnection(closer io.Closer) func() {
 	return s.group.interruptGroup.Add(closer, true)
 }
 
-func (s *Fallback) References() []string {
+func (s *Fallback) References() ([]string, []string) {
 	group := s.group
 	if group == nil {
-		return nil
+		return nil, nil
 	}
 	var references []string
 	selectedTCP := group.selectedOutboundTCP.Load()
@@ -132,7 +132,7 @@ func (s *Fallback) References() []string {
 	if selectedUDP != nil && selectedUDP != selectedTCP {
 		references = append(references, selectedUDP.Tag())
 	}
-	return references
+	return references, nil
 }
 
 func (s *Fallback) URLTest(ctx context.Context) (map[string]uint16, error) {
