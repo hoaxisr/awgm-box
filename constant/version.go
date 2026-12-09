@@ -6,4 +6,4 @@ var Version = "unknown"
 
 // UpstreamVersion is the sing-box release this fork is based on. Update it
 // when merging a new upstream release.
-const UpstreamVersion = "1.15.0-alpha.13"
+const UpstreamVersion = "1.15.0-alpha.17"
