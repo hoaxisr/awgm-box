@@ -11,6 +11,7 @@ import (
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/control"
+	M "github.com/sagernet/sing/common/metadata"
 )
 
 type NetworkManager interface {
@@ -29,7 +30,8 @@ type NetworkManager interface {
 	AutoRedirectOutputMark() uint32
 	AutoRedirectOutputMarkFunc() control.Func
 	RegisterTunInterface(interfaceIndex int)
-	TunLoopBindFunc() control.Func
+	RoutesToTun(destination M.Socksaddr, mark uint32) bool
+	TunLoopBindFunc(mark uint32) control.Func
 	RegisterBridgeInterface(interfaceName string)
 	BridgeInterfaces() []string
 	RegisterHostPort(port tun.RoutedPort)

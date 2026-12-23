@@ -45,6 +45,7 @@ type DefaultDialer struct {
 	bindInterface          string
 	autoDetectBindFunc     control.Func
 	tunLoopBindFunc        control.Func
+	routingMark            uint32
 	connectionManager      adapter.ConnectionManager
 	networkManager         adapter.NetworkManager
 	powerManager           *powerreport.Manager
@@ -80,6 +81,7 @@ func newDefault(ctx context.Context, options option.DialerOptions, directOutboun
 		networkFallbackDelay   time.Duration
 		autoDetectBindFunc     control.Func
 		tunLoopBindFunc        control.Func
+		routingMark            uint32
 	)
 	if networkManager != nil {
 		interfaceFinder = networkManager.InterfaceFinder()
@@ -162,8 +164,11 @@ func newDefault(ctx context.Context, options option.DialerOptions, directOutboun
 		listenConfig.Control = control.Append(listenConfig.Control, markFunc)
 		// Servers of proxies and DNS keep their route: the user may have sent it through the TUN on purpose.
 		if C.IsLinux && directOutbound && platformInterface == nil && !disableDefaultBind && options.NetNs == "" && !networkManager.AutoDetectInterface() && bindInterface == "" {
-			// after the marks, the route depends on them
-			tunLoopBindFunc = networkManager.TunLoopBindFunc()
+			routingMark = uint32(options.RoutingMark)
+			if routingMark == 0 {
+				routingMark = networkManager.DefaultOptions().RoutingMark
+			}
+			tunLoopBindFunc = networkManager.TunLoopBindFunc(routingMark)
 			dialer.Control = control.Append(dialer.Control, tunLoopBindFunc)
 		}
 	}
@@ -278,6 +283,7 @@ func newDefault(ctx context.Context, options option.DialerOptions, directOutboun
 		bindInterface:          bindInterface,
 		autoDetectBindFunc:     autoDetectBindFunc,
 		tunLoopBindFunc:        tunLoopBindFunc,
+		routingMark:            routingMark,
 		connectionManager:      connectionManager,
 		networkManager:         networkManager,
 		powerManager:           service.FromContext[*powerreport.Manager](ctx),
@@ -432,6 +438,11 @@ func (d *DefaultDialer) ListenPacket(ctx context.Context, destination M.Socksadd
 	} else {
 		return d.listenSerialInterfacePacket(ctx, destination, nil)
 	}
+}
+
+// RoutesToTun is for sockets that serve many destinations and so cannot be bound for one of them.
+func (d *DefaultDialer) RoutesToTun(destination netip.Addr) bool {
+	return d.tunLoopBindFunc != nil && d.networkManager.RoutesToTun(M.SocksaddrFrom(destination, 0), d.routingMark)
 }
 
 func (d *DefaultDialer) ICMPControl() control.Func {

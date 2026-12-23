@@ -392,26 +392,33 @@ func (r *NetworkManager) RegisterTunInterface(interfaceIndex int) {
 	r.tunInterfaces.Store(append(slices.Clone(r.tunInterfaces.Load()), interfaceIndex))
 }
 
+// RoutesToTun reports whether the kernel would route an unbound socket back to our own TUN inbound.
+func (r *NetworkManager) RoutesToTun(destination M.Socksaddr, mark uint32) bool {
+	tunInterfaces := r.tunInterfaces.Load()
+	if len(tunInterfaces) == 0 {
+		return false
+	}
+	if !destination.IsIP() || destination.Addr.IsUnspecified() || destination.Addr.Is6() && destination.Addr.IsLinkLocalUnicast() || N.IsVirtual(destination.Addr) {
+		return false
+	}
+	if r.autoRedirectOutputMark != 0 {
+		mark = r.autoRedirectOutputMark
+	}
+	interfaceIndex, err := routeInterfaceIndex(destination, mark)
+	return err == nil && slices.Contains(tunInterfaces, interfaceIndex)
+}
+
 // TunLoopBindFunc binds to the default interface only those sockets whose route leads to our own TUN inbound.
-func (r *NetworkManager) TunLoopBindFunc() control.Func {
+func (r *NetworkManager) TunLoopBindFunc(mark uint32) control.Func {
 	if r.interfaceMonitor == nil {
 		return nil
 	}
 	return func(network, address string, conn syscall.RawConn) error {
-		tunInterfaces := r.tunInterfaces.Load()
-		if len(tunInterfaces) == 0 {
-			return nil
-		}
-		destination := M.ParseSocksaddr(address).Unwrap()
-		if !destination.IsIP() || destination.Addr.IsUnspecified() || destination.Addr.Is6() && destination.Addr.IsLinkLocalUnicast() || N.IsVirtual(destination.Addr) {
-			return nil
-		}
-		interfaceIndex, err := routeInterfaceIndex(conn, destination)
-		if err != nil || !slices.Contains(tunInterfaces, interfaceIndex) {
+		if !r.RoutesToTun(M.ParseSocksaddr(address).Unwrap(), mark) {
 			return nil
 		}
 		defaultInterface := r.interfaceMonitor.DefaultInterface()
-		if defaultInterface == nil || slices.Contains(tunInterfaces, defaultInterface.Index) {
+		if defaultInterface == nil || slices.Contains(r.tunInterfaces.Load(), defaultInterface.Index) {
 			return tun.ErrNoRoute
 		}
 		return control.BindToInterface(r.interfaceFinder, defaultInterface.Name, defaultInterface.Index)(network, address, conn)

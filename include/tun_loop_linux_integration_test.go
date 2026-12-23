@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"strings"
@@ -185,6 +186,10 @@ func TestTunLoopBind(t *testing.T) {
 		ipCommand(t, "rule add fwmark 0x77 lookup 77", "route add default via 192.0.2.2 table 77")
 		defer ipCommand(t, "rule del fwmark 0x77 lookup 77")
 		requireSocketInterfaces(t, ctx, option.DialerOptions{AbstractDialerOptions: option.AbstractDialerOptions{RoutingMark: 0x77}}, "198.51.100.10:443", "")
+		ctx := startTunLoopBox(t, `{"log":{"disabled":true},"inbounds":[{"type":"tun","interface_name":"tunself2","address":["172.18.2.1/30"]}],"route":{"default_mark":119}}`)
+		ipCommand(t, "route add 198.51.102.0/24 dev tunself2")
+		requireSocketInterfaces(t, ctx, option.DialerOptions{}, "198.51.102.10:443", "")
+		requireSocketInterfaces(t, ctx, option.DialerOptions{AbstractDialerOptions: option.AbstractDialerOptions{RoutingMark: 0x78}}, "198.51.102.10:443", "wan0")
 	})
 
 	t.Run("destination port", func(t *testing.T) {
@@ -310,8 +315,11 @@ func TestTunLoopBindExternalConfiguration(t *testing.T) {
 
 func TestTunLoopBindWithoutTun(t *testing.T) {
 	ctx := startTunLoopBox(t, `{"log":{"disabled":true}}`)
-	// a nil socket: without a TUN inbound neither the socket nor netlink is touched
-	require.NoError(t, service.FromContext[adapter.NetworkManager](ctx).TunLoopBindFunc()("tcp4", "198.51.100.10:443", nil))
+	networkManager := service.FromContext[adapter.NetworkManager](ctx)
+	destination := M.ParseSocksaddr("198.51.100.10:443")
+	require.Zero(t, testing.AllocsPerRun(100, func() {
+		networkManager.RoutesToTun(destination, 0)
+	}), "netlink must not be queried")
 }
 
 func BenchmarkTunLoopBind(b *testing.B) {
@@ -332,7 +340,7 @@ func BenchmarkTunLoopBind(b *testing.B) {
 			defer packetConn.Close()
 			rawConn, err := packetConn.(*net.UDPConn).SyscallConn()
 			require.NoError(b, err)
-			bindFunc := networkManager.TunLoopBindFunc()
+			bindFunc := networkManager.TunLoopBindFunc(0)
 			b.ReportAllocs()
 			for b.Loop() {
 				if err = bindFunc("udp4", "198.51.100.10:443", rawConn); err != nil {
@@ -341,4 +349,42 @@ func BenchmarkTunLoopBind(b *testing.B) {
 			}
 		})
 	}
+}
+
+func TestTunLoopICMP(t *testing.T) {
+	newTunLoopNamespace(t)
+	config := func(extra string) string {
+		return strings.TrimSuffix(tunLoopConfig, "}") + `,"outbounds":[{"type":"direct","tag":"direct"},{"type":"direct","tag":"marked","routing_mark":119},{"type":"direct","tag":"bound","bind_interface":"wan0"}]` + extra + "}"
+	}
+	requireAction := func(t *testing.T, instance *box.Box, tag string, address string, expected adapter.PreMatchAction) {
+		t.Helper()
+		outbound, loaded := instance.Outbound().Outbound(tag)
+		require.True(t, loaded)
+		var destination netip.Addr
+		if address != "" {
+			destination = netip.MustParseAddr(address)
+		}
+		require.Equal(t, expected, outbound.(adapter.FlowOutbound).PreMatchFlow(N.NetworkICMP, destination), "%s %s", tag, address)
+	}
+	t.Run("default", func(t *testing.T) {
+		instance := regressionBox(t, config(""))
+		addTunLoopRoutes(t)
+		ipCommand(t, "rule add fwmark 0x77 lookup 77", "route add default via 192.0.2.2 table 77", "route add 10.67.0.0/24 dev wgsys0")
+		defer ipCommand(t, "rule del fwmark 0x77 lookup 77")
+		requireAction(t, instance, "direct", "198.51.100.10", adapter.PreMatchReject)
+		requireAction(t, instance, "direct", "2001:db8:5::10", adapter.PreMatchReject)
+		requireAction(t, instance, "direct", "", adapter.PreMatchFlow) // not resolved yet
+		for _, address := range []string{"203.0.114.1", "10.0.0.2", "10.77.0.1", "10.67.0.1", "2001:db8:77::1"} {
+			requireAction(t, instance, "direct", address, adapter.PreMatchFlow)
+		}
+		requireAction(t, instance, "marked", "198.51.100.10", adapter.PreMatchFlow)
+		requireAction(t, instance, "bound", "198.51.100.10", adapter.PreMatchFlow)
+		require.NoError(t, instance.Network().RegisterAutoRedirectOutputMark(0x77))
+		requireAction(t, instance, "direct", "198.51.100.10", adapter.PreMatchFlow)
+	})
+	t.Run("auto_detect_interface", func(t *testing.T) {
+		instance := regressionBox(t, config(`,"route":{"auto_detect_interface":true}`))
+		addTunLoopRoutes(t)
+		requireAction(t, instance, "direct", "198.51.100.10", adapter.PreMatchFlow)
+	})
 }

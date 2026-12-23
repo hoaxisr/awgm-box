@@ -53,6 +53,7 @@ type Outbound struct {
 	isEmpty        bool
 	myAddresses    common.TypedValue[[]netip.Prefix]
 	icmpPort       *ping.Port
+	icmpDialer     *dialer.DefaultDialer
 }
 
 func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.DirectOutboundOptions) (adapter.Outbound, error) {
@@ -86,6 +87,7 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 		return nil, E.New("Proxy Protocol is deprecated and removed in sing-box 1.6.0")
 	}
 	if defaultDialer, isDefaultDialer := common.Cast[*dialer.DefaultDialer](outbound.dialer); isDefaultDialer {
+		outbound.icmpDialer = defaultDialer
 		outbound.icmpPort = ping.NewPort(ctx, logger, defaultDialer.ICMPControl(), 0)
 	}
 	return outbound, nil
@@ -213,6 +215,10 @@ func (h *Outbound) PreMatchFlow(network string, destination netip.Addr) adapter.
 	if network == N.NetworkICMP && h.icmpPort != nil {
 		if h.isMyLoopbackAddress(destination) {
 			h.logger.Error("reject ", network, " connection to ", destination, ": loopback connection to TUN range")
+			return adapter.PreMatchReject
+		}
+		if h.icmpDialer.RoutesToTun(destination) {
+			h.logger.Error("reject ", network, " connection to ", destination, ": routed back to TUN")
 			return adapter.PreMatchReject
 		}
 		return adapter.PreMatchFlow
