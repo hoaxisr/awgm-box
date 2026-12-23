@@ -5,9 +5,11 @@ import (
 	"crypto/rand"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common/json"
+	N "github.com/sagernet/sing/common/network"
 )
 
 type recordConn struct {
@@ -171,5 +173,33 @@ func TestOptionsRejectUnsupported(t *testing.T) {
 	err := json.Unmarshal([]byte(`{"tcp":[{"type":"Fragment","settings":{"packets":"tlshello","length":"100-200"}}],"quicParams":{"congestion":"bbr"}}`), &options)
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Извещение о закрытии приходит от сокета, а не сразу: иначе relay оборвёт
+// загрузку, как только сервер закончит ответ.
+func TestNotifyCloseFollowsSocket(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	socket, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	closed := make(chan struct{})
+	N.NotifyClose(&fragmentConn{Conn: socket}, func() { close(closed) })
+	select {
+	case <-closed:
+		t.Fatal("извещение пришло при живом сокете")
+	default:
+	}
+	socket.Close()
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("закрытие сокета не замечено")
 	}
 }

@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-box/common/xray/crypto"
+	N "github.com/sagernet/sing/common/network"
+
 	"golang.org/x/crypto/chacha20poly1305"
 	"lukechampine.com/blake3"
 )
@@ -42,6 +44,12 @@ func NewCommonConn(conn net.Conn, useAES bool) *CommonConn {
 		Conn:   conn,
 		UseAES: useAES,
 	}
+}
+
+// NotifyClose: Upstream() здесь нет намеренно — данные идут только через шифр,
+// поэтому извещение о закрытии передаём сокету сами.
+func (c *CommonConn) NotifyClose(callback func()) {
+	N.NotifyClose(c.Conn, callback)
 }
 
 func (c *CommonConn) Write(b []byte) (int, error) {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sagernet/sing-box/common/xray/crypto"
 	"github.com/sagernet/sing-box/option"
+	N "github.com/sagernet/sing/common/network"
 )
 
 type fragmentConfig struct {
@@ -69,6 +70,10 @@ func (c *fragmentConfig) sleep(i int) {
 // При единственной нулевой задержке записи ClientHello уходят одним Write.
 func (c *fragmentConfig) mergeHello() bool {
 	return len(c.delaysMax) == 1 && c.delaysMax[0] == 0
+}
+
+func (c *fragmentConn) NotifyClose(callback func()) {
+	N.NotifyClose(c.Conn, callback)
 }
 
 func (c *fragmentConn) Write(p []byte) (int, error) {

@@ -5,6 +5,8 @@ import (
 	"crypto/cipher"
 	"net"
 
+	N "github.com/sagernet/sing/common/network"
+
 	"lukechampine.com/blake3"
 )
 
@@ -36,6 +38,10 @@ func NewXorConn(conn net.Conn, ctr, peerCTR cipher.Stream, outSkip, inSkip int) 
 		InSkip:    inSkip,
 		InHeader:  make([]byte, 0, 5), // important
 	}
+}
+
+func (c *XorConn) NotifyClose(callback func()) {
+	N.NotifyClose(c.Conn, callback)
 }
 
 func (c *XorConn) Write(b []byte) (int, error) {
