@@ -17,6 +17,7 @@ import (
 	"github.com/sagernet/quic-go"
 	"github.com/sagernet/quic-go/http3"
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/httpstream"
 	"github.com/sagernet/sing-box/common/tls"
 	"github.com/sagernet/sing-box/common/xray/buf"
 	"github.com/sagernet/sing-box/common/xray/net"
@@ -135,10 +136,14 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
 		xmuxClient2.AddOpenUsage(1)
 	}
 	var closed atomic.Int32
-	reader, writer := io.Pipe()
+	pipeReader, writer := io.Pipe()
+	uploadCtx, uploadDone := context.WithCancel(c.ctx)
+	reader := &httpstream.RequestBody{PipeReader: pipeReader, Done: uploadDone}
 	conn := splitConn{
-		writer: writer,
+		Notifier: httpstream.NewNotifier(uploadCtx),
+		writer:   writer,
 		onClose: func() {
+			uploadDone()
 			if closed.Add(1) > 1 {
 				return
 			}
@@ -242,6 +247,7 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
 					wroteRequest.Close()
 					if err != nil {
 						uploadPipeReader.Interrupt()
+						uploadDone()
 						doSplit.Store(false)
 					}
 				}(dynamicHTTPClient)

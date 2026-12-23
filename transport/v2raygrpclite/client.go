@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/httpstream"
 	"github.com/sagernet/sing-box/common/tls"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
@@ -85,9 +86,10 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
 	pipeInReader, pipeInWriter := io.Pipe()
 	requestCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	streamCtx, streamDone := context.WithCancel(requestCtx)
 	request := &http.Request{
 		Method: http.MethodPost,
-		Body:   pipeInReader,
+		Body:   &httpstream.RequestBody{PipeReader: pipeInReader, Done: streamDone},
 		URL:    c.url,
 		Header: defaultClientHeader,
 		Host:   c.host,
@@ -133,7 +135,12 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
 			conn.setup(response.Body, nil)
 		}
 	}()
-	return conn, nil
+	return &clientConn{conn, httpstream.NewNotifier(streamCtx)}, nil
+}
+
+type clientConn struct {
+	*GunConn
+	httpstream.Notifier
 }
 
 func (c *Client) MultiplexEnabled() bool {

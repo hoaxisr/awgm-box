@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sagernet/sing-box/common/httpstream"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/auth"
 	"github.com/sagernet/sing/common/baderror"
@@ -239,12 +240,13 @@ func (s *Service) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 			flusher.Flush()
 		}
 		conn := &tcpConn{
-			httpConn{
+			httpConn: httpConn{
 				writer:    writer,
 				flusher:   flusher,
 				wrapError: wrapErrorFromContext(ctx),
 				created:   make(chan struct{}),
 			},
+			Notifier: httpstream.NewNotifier(request.Context()),
 		}
 		conn.setUp(request.Body, nil)
 		done := make(chan struct{})

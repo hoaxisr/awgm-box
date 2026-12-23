@@ -8,10 +8,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sagernet/sing-box/common/httpstream"
 	"github.com/sagernet/sing-box/common/xray/signal/done"
 )
 
 type splitConn struct {
+	httpstream.Notifier
 	writer     io.WriteCloser
 	reader     io.ReadCloser
 	remoteAddr net.Addr

@@ -11,6 +11,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/sagernet/sing-box/common/httpstream"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/auth"
 	E "github.com/sagernet/sing/common/exceptions"
@@ -121,6 +122,7 @@ var _ net.Conn = (*tcpConn)(nil)
 
 type tcpConn struct {
 	httpConn
+	httpstream.Notifier
 }
 
 func (t *tcpConn) Read(b []byte) (n int, err error) {

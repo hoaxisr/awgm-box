@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/sagernet/sing-box/common/httpstream"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/auth"
 	"github.com/sagernet/sing/common/baderror"
@@ -184,8 +185,10 @@ func newRequest(serverAddr, host string, body io.ReadCloser) *http.Request {
 
 func (c *Client) Dial(ctx context.Context, destination M.Socksaddr) (net.Conn, error) {
 	pipeReader, pipeWriter := io.Pipe()
+	requestCtx, cancel := context.WithCancel(c.ctx)
+	streamCtx, streamDone := context.WithCancel(requestCtx)
 	host := destination.String()
-	request := newRequest(c.server.String(), host, pipeReader)
+	request := newRequest(c.server.String(), host, &httpstream.RequestBody{PipeReader: pipeReader, Done: streamDone})
 	request.Header.Add("User-Agent", c.userAgents.TCPUserAgent)
 	request.Header.Add("Proxy-Authorization", c.auth)
 	conn := &tcpConn{
@@ -194,8 +197,8 @@ func (c *Client) Dial(ctx context.Context, destination M.Socksaddr) (net.Conn, e
 			wrapError: c.wrapError,
 			created:   make(chan struct{}),
 		},
+		Notifier: httpstream.NewNotifier(streamCtx),
 	}
-	requestCtx, cancel := context.WithCancel(c.ctx)
 	conn.closeHook = cancel
 	go func() {
 		timeout := time.AfterFunc(DefaultSessionTimeout, cancel)

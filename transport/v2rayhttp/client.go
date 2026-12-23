@@ -14,6 +14,7 @@ import (
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/badhttp"
+	"github.com/sagernet/sing-box/common/httpstream"
 	"github.com/sagernet/sing-box/common/tls"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
@@ -131,9 +132,10 @@ func (c *Client) dialHTTP(ctx context.Context) (net.Conn, error) {
 func (c *Client) dialHTTP2(ctx context.Context) (net.Conn, error) {
 	pipeInReader, pipeInWriter := io.Pipe()
 	requestCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	streamCtx, streamDone := context.WithCancel(requestCtx)
 	request := &http.Request{
 		Method: c.method,
-		Body:   pipeInReader,
+		Body:   &httpstream.RequestBody{PipeReader: pipeInReader, Done: streamDone},
 		URL:    &c.requestURL,
 		Header: c.headers.Clone(),
 	}
@@ -181,7 +183,12 @@ func (c *Client) dialHTTP2(ctx context.Context) (net.Conn, error) {
 			conn.Setup(response.Body, nil)
 		}
 	}()
-	return conn, nil
+	return &clientConn{conn, httpstream.NewNotifier(streamCtx)}, nil
+}
+
+type clientConn struct {
+	*HTTP2Conn
+	httpstream.Notifier
 }
 
 func (c *Client) MultiplexEnabled() bool {
