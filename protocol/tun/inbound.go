@@ -500,6 +500,13 @@ func (t *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 		if t.tunOptions.EXP_ExternalConfiguration && t.tunOptions.NetNs == "" && t.tunOptions.InterfaceMonitor != nil {
 			t.tunOptions.InterfaceMonitor.RegisterMyInterface(t.tunOptions.Name)
 		}
+		if C.IsLinux && t.platformInterface == nil && t.tunOptions.NetNs == "" {
+			netInterface, err := net.InterfaceByName(t.tunOptions.Name)
+			if err != nil {
+				return E.Cause(err, "find tun interface")
+			}
+			t.networkManager.RegisterTunInterface(netInterface.Index)
+		}
 		t.logger.Trace("creating stack")
 		t.tunIf = tunInterface
 		if t.platformInterface != nil {

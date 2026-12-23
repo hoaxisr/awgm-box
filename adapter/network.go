@@ -28,6 +28,8 @@ type NetworkManager interface {
 	RegisterAutoRedirectOutputMark(mark uint32) error
 	AutoRedirectOutputMark() uint32
 	AutoRedirectOutputMarkFunc() control.Func
+	RegisterTunInterface(interfaceIndex int)
+	TunLoopBindFunc() control.Func
 	RegisterBridgeInterface(interfaceName string)
 	BridgeInterfaces() []string
 	RegisterHostPort(port tun.RoutedPort)

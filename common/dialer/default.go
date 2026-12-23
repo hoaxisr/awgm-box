@@ -44,6 +44,7 @@ type DefaultDialer struct {
 	tcpFastOpen            bool
 	bindInterface          string
 	autoDetectBindFunc     control.Func
+	tunLoopBindFunc        control.Func
 	connectionManager      adapter.ConnectionManager
 	networkManager         adapter.NetworkManager
 	powerManager           *powerreport.Manager
@@ -74,6 +75,7 @@ func NewDefault(ctx context.Context, options option.DialerOptions) (*DefaultDial
 		fallbackNetworkType    []C.InterfaceType
 		networkFallbackDelay   time.Duration
 		autoDetectBindFunc     control.Func
+		tunLoopBindFunc        control.Func
 	)
 	if networkManager != nil {
 		interfaceFinder = networkManager.InterfaceFinder()
@@ -154,6 +156,11 @@ func NewDefault(ctx context.Context, options option.DialerOptions) (*DefaultDial
 		markFunc := networkManager.AutoRedirectOutputMarkFunc()
 		dialer.Control = control.Append(dialer.Control, markFunc)
 		listenConfig.Control = control.Append(listenConfig.Control, markFunc)
+		if C.IsLinux && platformInterface == nil && !disableDefaultBind && options.NetNs == "" && !networkManager.AutoDetectInterface() && bindInterface == "" {
+			// after the marks, the route depends on them
+			tunLoopBindFunc = networkManager.TunLoopBindFunc()
+			dialer.Control = control.Append(dialer.Control, tunLoopBindFunc)
+		}
 	}
 	if options.ReuseAddr {
 		listenConfig.Control = control.Append(listenConfig.Control, control.ReuseAddr())
@@ -265,6 +272,7 @@ func NewDefault(ctx context.Context, options option.DialerOptions) (*DefaultDial
 		tcpFastOpen:            options.TCPFastOpen,
 		bindInterface:          bindInterface,
 		autoDetectBindFunc:     autoDetectBindFunc,
+		tunLoopBindFunc:        tunLoopBindFunc,
 		connectionManager:      connectionManager,
 		networkManager:         networkManager,
 		powerManager:           service.FromContext[*powerreport.Manager](ctx),
@@ -395,12 +403,16 @@ func (d *DefaultDialer) ListenPacket(ctx context.Context, destination M.Socksadd
 	if d.networkStrategy == nil || !d.canUseNetworkStrategy.Load() {
 		packetConn, err := listener.ListenNetworkNamespace[net.PacketConn](ctx, d.netns, func() (net.PacketConn, error) {
 			listenConfig := d.udpListener
-			if d.autoDetectBindFunc != nil {
+			bindFunc := d.autoDetectBindFunc
+			if bindFunc == nil {
+				bindFunc = d.tunLoopBindFunc
+			}
+			if bindFunc != nil {
 				listenConfig.Control = control.Append(listenConfig.Control, func(network, address string, conn syscall.RawConn) error {
 					if destination.Addr.IsValid() {
-						return d.autoDetectBindFunc(network, destination.String(), conn)
+						return bindFunc(network, destination.String(), conn)
 					}
-					return d.autoDetectBindFunc(network, address, conn)
+					return bindFunc(network, address, conn)
 				})
 			}
 			if destination.IsIPv6() {
