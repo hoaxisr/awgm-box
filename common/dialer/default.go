@@ -44,6 +44,8 @@ type DefaultDialer struct {
 	tcpFastOpen            bool
 	bindInterface          string
 	autoDetectBindFunc     control.Func
+	tunLoopBindFunc        control.Func
+	routingMark            uint32
 	connectionManager      adapter.ConnectionManager
 	networkManager         adapter.NetworkManager
 	powerManager           *powerreport.Manager
@@ -59,6 +61,10 @@ type DefaultDialer struct {
 }
 
 func NewDefault(ctx context.Context, options option.DialerOptions) (*DefaultDialer, error) {
+	return newDefault(ctx, options, false)
+}
+
+func newDefault(ctx context.Context, options option.DialerOptions, directOutbound bool) (*DefaultDialer, error) {
 	connectionManager := service.FromContext[adapter.ConnectionManager](ctx)
 	networkManager := service.FromContext[adapter.NetworkManager](ctx)
 	platformInterface := service.FromContext[adapter.PlatformInterface](ctx)
@@ -74,6 +80,8 @@ func NewDefault(ctx context.Context, options option.DialerOptions) (*DefaultDial
 		fallbackNetworkType    []C.InterfaceType
 		networkFallbackDelay   time.Duration
 		autoDetectBindFunc     control.Func
+		tunLoopBindFunc        control.Func
+		routingMark            uint32
 	)
 	if networkManager != nil {
 		interfaceFinder = networkManager.InterfaceFinder()
@@ -154,6 +162,15 @@ func NewDefault(ctx context.Context, options option.DialerOptions) (*DefaultDial
 		markFunc := networkManager.AutoRedirectOutputMarkFunc()
 		dialer.Control = control.Append(dialer.Control, markFunc)
 		listenConfig.Control = control.Append(listenConfig.Control, markFunc)
+		// Servers of proxies and DNS keep their route: the user may have sent it through the TUN on purpose.
+		if C.IsLinux && directOutbound && platformInterface == nil && !disableDefaultBind && options.NetNs == "" && !networkManager.AutoDetectInterface() && bindInterface == "" {
+			routingMark = uint32(options.RoutingMark)
+			if routingMark == 0 {
+				routingMark = networkManager.DefaultOptions().RoutingMark
+			}
+			tunLoopBindFunc = networkManager.TunLoopBindFunc(routingMark)
+			dialer.Control = control.Append(dialer.Control, tunLoopBindFunc)
+		}
 	}
 	if options.ReuseAddr {
 		listenConfig.Control = control.Append(listenConfig.Control, control.ReuseAddr())
@@ -265,6 +282,8 @@ func NewDefault(ctx context.Context, options option.DialerOptions) (*DefaultDial
 		tcpFastOpen:            options.TCPFastOpen,
 		bindInterface:          bindInterface,
 		autoDetectBindFunc:     autoDetectBindFunc,
+		tunLoopBindFunc:        tunLoopBindFunc,
+		routingMark:            routingMark,
 		connectionManager:      connectionManager,
 		networkManager:         networkManager,
 		powerManager:           service.FromContext[*powerreport.Manager](ctx),
@@ -395,12 +414,16 @@ func (d *DefaultDialer) ListenPacket(ctx context.Context, destination M.Socksadd
 	if d.networkStrategy == nil || !d.canUseNetworkStrategy.Load() {
 		packetConn, err := listener.ListenNetworkNamespace[net.PacketConn](ctx, d.netns, func() (net.PacketConn, error) {
 			listenConfig := d.udpListener
-			if d.autoDetectBindFunc != nil {
+			bindFunc := d.autoDetectBindFunc
+			if bindFunc == nil {
+				bindFunc = d.tunLoopBindFunc
+			}
+			if bindFunc != nil {
 				listenConfig.Control = control.Append(listenConfig.Control, func(network, address string, conn syscall.RawConn) error {
 					if destination.Addr.IsValid() {
-						return d.autoDetectBindFunc(network, destination.String(), conn)
+						return bindFunc(network, destination.String(), conn)
 					}
-					return d.autoDetectBindFunc(network, address, conn)
+					return bindFunc(network, address, conn)
 				})
 			}
 			if destination.IsIPv6() {
@@ -415,6 +438,11 @@ func (d *DefaultDialer) ListenPacket(ctx context.Context, destination M.Socksadd
 	} else {
 		return d.listenSerialInterfacePacket(ctx, destination, nil)
 	}
+}
+
+// RoutesToTun is for sockets that serve many destinations and so cannot be bound for one of them.
+func (d *DefaultDialer) RoutesToTun(destination netip.Addr) bool {
+	return d.tunLoopBindFunc != nil && d.networkManager.RoutesToTun(M.SocksaddrFrom(destination, 0), d.routingMark)
 }
 
 func (d *DefaultDialer) ICMPControl() control.Func {
