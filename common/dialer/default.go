@@ -60,6 +60,10 @@ type DefaultDialer struct {
 }
 
 func NewDefault(ctx context.Context, options option.DialerOptions) (*DefaultDialer, error) {
+	return newDefault(ctx, options, false)
+}
+
+func newDefault(ctx context.Context, options option.DialerOptions, directOutbound bool) (*DefaultDialer, error) {
 	connectionManager := service.FromContext[adapter.ConnectionManager](ctx)
 	networkManager := service.FromContext[adapter.NetworkManager](ctx)
 	platformInterface := service.FromContext[adapter.PlatformInterface](ctx)
@@ -156,7 +160,8 @@ func NewDefault(ctx context.Context, options option.DialerOptions) (*DefaultDial
 		markFunc := networkManager.AutoRedirectOutputMarkFunc()
 		dialer.Control = control.Append(dialer.Control, markFunc)
 		listenConfig.Control = control.Append(listenConfig.Control, markFunc)
-		if C.IsLinux && platformInterface == nil && !disableDefaultBind && options.NetNs == "" && !networkManager.AutoDetectInterface() && bindInterface == "" {
+		// Servers of proxies and DNS keep their route: the user may have sent it through the TUN on purpose.
+		if C.IsLinux && directOutbound && platformInterface == nil && !disableDefaultBind && options.NetNs == "" && !networkManager.AutoDetectInterface() && bindInterface == "" {
 			// after the marks, the route depends on them
 			tunLoopBindFunc = networkManager.TunLoopBindFunc()
 			dialer.Control = control.Append(dialer.Control, tunLoopBindFunc)

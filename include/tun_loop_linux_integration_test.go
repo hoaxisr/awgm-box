@@ -103,23 +103,29 @@ func boundInterface(conn syscall.RawConn) (string, error) {
 // socketInterfaces returns the interface each kind of socket is bound to before it connects.
 func socketInterfaces(t *testing.T, ctx context.Context, options option.DialerOptions, address string) (map[string]string, error) {
 	t.Helper()
+	return dialerSocketInterfaces(t, dialer.Options{Context: ctx, Options: options, DirectOutbound: true}, address)
+}
+
+func dialerSocketInterfaces(t *testing.T, options dialer.Options, address string) (map[string]string, error) {
+	t.Helper()
+	ctx := options.Context
 	result := make(map[string]string)
 	destination := M.ParseSocksaddr(address)
 	var network string
-	options.SocketControl = func(_, _ string, conn syscall.RawConn) error {
+	options.Options.SocketControl = func(_, _ string, conn syscall.RawConn) error {
 		name, err := boundInterface(conn)
 		result[network] = name
 		return errors.Join(errSocketProbed, err)
 	}
-	defaultDialer, err := dialer.NewDefault(ctx, options)
+	outboundDialer, err := dialer.NewWithOptions(options)
 	require.NoError(t, err)
 	for _, network = range []string{N.NetworkTCP, N.NetworkUDP} {
-		_, err = defaultDialer.DialContext(ctx, network, destination)
+		_, err = outboundDialer.DialContext(ctx, network, destination)
 		if !errors.Is(err, errSocketProbed) {
 			return result, err
 		}
 	}
-	packetConn, err := defaultDialer.ListenPacket(ctx, destination)
+	packetConn, err := outboundDialer.ListenPacket(ctx, destination)
 	if err != nil {
 		return result, err
 	}
@@ -161,6 +167,12 @@ func TestTunLoopBind(t *testing.T) {
 	} {
 		requireSocketInterfaces(t, ctx, option.DialerOptions{}, address, expected)
 	}
+
+	t.Run("not a direct outbound", func(t *testing.T) {
+		result, err := dialerSocketInterfaces(t, dialer.Options{Context: ctx}, "198.51.100.10:443")
+		require.NoError(t, err)
+		require.Equal(t, map[string]string{"tcp": "", "udp": "", "listen": ""}, result)
+	})
 
 	t.Run("explicit binding", func(t *testing.T) {
 		requireSocketInterfaces(t, ctx, option.DialerOptions{AbstractDialerOptions: option.AbstractDialerOptions{BindInterface: "site0"}}, "198.51.100.10:443", "site0")
@@ -268,16 +280,16 @@ func TestTunLoopBindNetNs(t *testing.T) {
 			require.NoError(t, err, "%s: %s", line, output)
 		}
 		result := "not dialed"
-		defaultDialer, err := dialer.NewDefault(ctx, option.DialerOptions{AbstractDialerOptions: option.AbstractDialerOptions{
+		outboundDialer, err := dialer.NewWithOptions(dialer.Options{Context: ctx, DirectOutbound: true, Options: option.DialerOptions{AbstractDialerOptions: option.AbstractDialerOptions{
 			NetNs: netNs,
 			SocketControl: func(_, _ string, conn syscall.RawConn) error {
 				var err error
 				result, err = boundInterface(conn)
 				return errors.Join(errSocketProbed, err)
 			},
-		}})
+		}}})
 		require.NoError(t, err)
-		_, err = defaultDialer.DialContext(ctx, N.NetworkTCP, M.ParseSocksaddr("198.51.100.10:443"))
+		_, err = outboundDialer.DialContext(ctx, N.NetworkTCP, M.ParseSocksaddr("198.51.100.10:443"))
 		require.ErrorIs(t, err, errSocketProbed)
 		require.Empty(t, result)
 	})

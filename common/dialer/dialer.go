@@ -58,7 +58,7 @@ func NewWithOptions(options Options) (N.Dialer, error) {
 		}
 		dialer = NewDefaultOutboundDetour(outboundManager)
 	} else {
-		dialer, err = NewDefault(options.Context, dialOptions)
+		dialer, err = newDefault(options.Context, dialOptions, options.DirectOutbound)
 		if err != nil {
 			return nil, err
 		}
